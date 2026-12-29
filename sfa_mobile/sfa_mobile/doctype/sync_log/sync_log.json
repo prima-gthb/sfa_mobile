@@ -1,0 +1,163 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "creation": "2026-12-29 18:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 0,
+ "engine": "InnoDB",
+ "field_order": [
+  "sync_uuid",
+  "user",
+  "device_id",
+  "app_version",
+  "column_break_sync",
+  "sync_type",
+  "started_at",
+  "finished_at",
+  "section_result",
+  "status",
+  "total_records",
+  "success_records",
+  "failed_records",
+  "column_break_result",
+  "conflicts",
+  "details",
+  "error_message"
+ ],
+ "fields": [
+  {
+   "fieldname": "sync_uuid",
+   "fieldtype": "Data",
+   "label": "Sync UUID",
+   "reqd": 1,
+   "unique": 1
+  },
+  {
+   "fieldname": "user",
+   "fieldtype": "Link",
+   "label": "User",
+   "options": "User",
+   "reqd": 1
+  },
+  {
+   "fieldname": "device_id",
+   "fieldtype": "Data",
+   "label": "Device ID"
+  },
+  {
+   "fieldname": "app_version",
+   "fieldtype": "Data",
+   "label": "App Version"
+  },
+  {
+   "fieldname": "column_break_sync",
+   "fieldtype": "Column Break",
+   "label": "Column Break Sync"
+  },
+  {
+   "fieldname": "sync_type",
+   "fieldtype": "Select",
+   "label": "Sync Type",
+   "options": "Push\nPull\nFull",
+   "default": "Push"
+  },
+  {
+   "fieldname": "started_at",
+   "fieldtype": "Datetime",
+   "label": "Started At"
+  },
+  {
+   "fieldname": "finished_at",
+   "fieldtype": "Datetime",
+   "label": "Finished At"
+  },
+  {
+   "fieldname": "section_result",
+   "fieldtype": "Section Break",
+   "label": "Hasil"
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "options": "Success\nPartial\nFailed",
+   "default": "Success",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "total_records",
+   "fieldtype": "Int",
+   "label": "Total Records",
+   "default": "0"
+  },
+  {
+   "fieldname": "success_records",
+   "fieldtype": "Int",
+   "label": "Success Records",
+   "default": "0"
+  },
+  {
+   "fieldname": "failed_records",
+   "fieldtype": "Int",
+   "label": "Failed Records",
+   "default": "0"
+  },
+  {
+   "fieldname": "column_break_result",
+   "fieldtype": "Column Break",
+   "label": "Column Break Result"
+  },
+  {
+   "fieldname": "conflicts",
+   "fieldtype": "Int",
+   "label": "Conflicts",
+   "default": "0"
+  },
+  {
+   "fieldname": "details",
+   "fieldtype": "Long Text",
+   "label": "Details"
+  },
+  {
+   "fieldname": "error_message",
+   "fieldtype": "Long Text",
+   "label": "Error Message"
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-29 18:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "SFA Mobile",
+ "name": "Sync Log",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "role": "Sales User",
+   "read": 1,
+   "create": 1,
+   "if_owner": 1
+  },
+  {
+   "role": "Canvasser",
+   "read": 1,
+   "create": 1,
+   "if_owner": 1
+  },
+  {
+   "role": "Sales Manager",
+   "read": 1
+  },
+  {
+   "role": "System Manager",
+   "read": 1,
+   "delete": 1
+  }
+ ],
+ "quick_entry": 0,
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0,
+ "autoname": "hash",
+ "search_fields": "user,sync_type,status"
+}

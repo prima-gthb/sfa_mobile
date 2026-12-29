@@ -1,0 +1,152 @@
+import uuid
+
+import frappe
+
+from sfa_mobile.api.v1 import outlet as outlet_api
+from sfa_mobile.tests.base import SFATestCase
+
+
+class TestOutletApi(SFATestCase):
+	def _create_noo(self, user, uuid_value=None, **overrides):
+		frappe.set_user(user)
+		payload = {
+			"uuid": uuid_value or str(uuid.uuid4()),
+			"prospect_name": f"_Test SFA NOO {self.suffix} {uuid.uuid4().hex[:4]}",
+			"address_line1": "Jl. Uji No 1",
+			"city": "Makassar",
+			"latitude": -5.1405,
+			"longitude": 119.4305,
+			"accuracy": 10,
+			"owner_name": "Pemilik Uji",
+			"phone": "08123456789",
+		}
+		payload.update(overrides)
+		return outlet_api.create_request(**payload)
+
+	def test_create_and_approve_outlet_request(self):
+		res = self._create_noo(self.user_sales1)
+		self.assertEqual(res["status"], "success")
+		data = res["data"]
+		self.assertEqual(data["status"], "Pending")
+		self.assertEqual(data["sales_person"], self.sp_sales1)
+		self.assertEqual(data["territory"], self.territory_a)
+		name = data["name"]
+
+		frappe.set_user(self.user_sales1)
+		with self.assertRaises(frappe.PermissionError):
+			outlet_api.review_request(name, "approve")
+
+		frappe.set_user(self.user_manager_a)
+		reviewed = outlet_api.review_request(name, "approve", review_notes="OK")
+		self.assertEqual(reviewed["status"], "success")
+		req = reviewed["data"]["request"]
+		self.assertEqual(req["status"], "Approved")
+		customer_name = reviewed["data"]["customer"]
+		address_name = reviewed["data"]["address"]
+		contact_name = reviewed["data"]["contact"]
+		self.assertTrue(customer_name and address_name and contact_name)
+
+		customer = frappe.get_doc("Customer", customer_name)
+		self.assertEqual(customer.territory, self.territory_a)
+		self.assertEqual(customer.custom_sfa_sales_person, self.sp_sales1)
+		self.assertEqual(customer.custom_sfa_outlet_request, name)
+		self.assertEqual(customer.custom_sfa_geo_source, "NOO")
+		self.assertAlmostEqual(customer.custom_sfa_latitude, -5.1405, places=4)
+		self.assertEqual(customer.customer_primary_address, address_name)
+		self.assertEqual(customer.customer_primary_contact, contact_name)
+		self.assertEqual(customer.sales_team[0].sales_person, self.sp_sales1)
+		address = frappe.get_doc("Address", address_name)
+		self.assertEqual(address.city, "Makassar")
+		self.assertEqual(address.country, "Indonesia")
+		contact = frappe.get_doc("Contact", contact_name)
+		self.assertEqual(contact.mobile_no, "08123456789")
+
+	def test_reject_outlet_request(self):
+		res = self._create_noo(self.user_sales1)
+		name = res["data"]["name"]
+		frappe.set_user(self.user_manager_a)
+		rejected = outlet_api.review_request(name, "reject", review_notes="Data tidak lengkap")
+		self.assertEqual(rejected["data"]["request"]["status"], "Rejected")
+		self.assertFalse(rejected["data"]["request"]["customer"])
+		frappe.set_user(self.user_manager_a)
+		with self.assertRaises(frappe.ValidationError):
+			outlet_api.review_request(name, "approve")
+
+	def test_outlet_request_idempotent(self):
+		uid = str(uuid.uuid4())
+		first = self._create_noo(self.user_sales1, uuid_value=uid)
+		second = self._create_noo(self.user_sales1, uuid_value=uid)
+		self.assertEqual(first["status"], "success")
+		self.assertEqual(second["status"], "exists")
+		self.assertEqual(first["data"]["name"], second["data"]["name"])
+
+	def test_outlet_scope_and_territory(self):
+		frappe.set_user(self.user_sales1)
+		res = outlet_api.list_outlets(limit=100)
+		names = {row["name"] for row in res["data"]}
+		self.assertIn(self.customer_a1, names)
+		self.assertNotIn(self.customer_b1, names)
+		self.assertNotIn(self.customer_sales2, names)
+
+		with self.assertRaises(frappe.PermissionError):
+			outlet_api.outlet_detail(self.customer_b1)
+		with self.assertRaises(frappe.PermissionError):
+			outlet_api.outlet_detail(self.customer_sales2)
+
+		near = outlet_api.nearby(-5.1400, 119.4300, radius_km=2, limit=10)
+		nearby_names = [row["name"] for row in near["data"]]
+		self.assertIn(self.customer_a1, nearby_names)
+		self.assertNotIn(self.customer_b1, nearby_names)
+		distances = [row["distance_km"] for row in near["data"]]
+		self.assertEqual(distances, sorted(distances))
+
+	def test_noo_outside_territory_denied(self):
+		frappe.set_user(self.user_sales1)
+		with self.assertRaises(frappe.PermissionError):
+			outlet_api.create_request(
+				uuid=str(uuid.uuid4()),
+				prospect_name=f"_Test SFA Outlet B NOO {self.suffix}",
+				address_line1="Jl. Luar Wilayah",
+				latitude=-5.14,
+				longitude=119.5,
+				territory=self.territory_b,
+			)
+
+	def test_manager_team_scope(self):
+		res = self._create_noo(self.user_sales2)
+		name = res["data"]["name"]
+
+		frappe.set_user(self.user_manager_a)
+		manager_rows = outlet_api.request_list(limit=100)["data"]
+		self.assertIn(name, {row["name"] for row in manager_rows})
+
+		frappe.set_user(self.user_sales1)
+		sales_rows = outlet_api.request_list(limit=100)["data"]
+		self.assertNotIn(name, {row["name"] for row in sales_rows})
+		with self.assertRaises(frappe.PermissionError):
+			outlet_api.request_detail(name)
+
+	def test_geo_tag_request_approve(self):
+		frappe.set_user(self.user_sales1)
+		res = outlet_api.create_geo_tag(
+			uuid=str(uuid.uuid4()),
+			customer=self.customer_a1,
+			latitude=-5.1410,
+			longitude=119.4310,
+			accuracy=5,
+		)
+		self.assertEqual(res["status"], "success")
+		tag = res["data"]
+		self.assertEqual(tag["status"], "Pending")
+		self.assertIsNotNone(tag["distance_from_existing_m"])
+
+		with self.assertRaises(frappe.PermissionError):
+			outlet_api.review_geo_tag(tag["name"], "approve")
+
+		frappe.set_user(self.user_manager_a)
+		approved = outlet_api.review_geo_tag(tag["name"], "approve", "OK")
+		self.assertEqual(approved["data"]["request"]["status"], "Approved")
+		customer = frappe.get_doc("Customer", self.customer_a1)
+		self.assertAlmostEqual(customer.custom_sfa_latitude, -5.1410, places=4)
+		self.assertAlmostEqual(customer.custom_sfa_longitude, 119.4310, places=4)
+		self.assertEqual(customer.custom_sfa_geo_source, "Geotag")

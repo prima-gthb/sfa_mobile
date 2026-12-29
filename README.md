@@ -1,33 +1,260 @@
-### SFA Mobile
+# SFA Mobile
 
-Sales Force Automation mobile app for distributors
+Custom Frappe app untuk Sales Force Automation distributor (mode TO dan Canvasser), dipasangkan dengan aplikasi Flutter.
 
-### Installation
+- `app_name`: `sfa_mobile`
+- Module: `SFA Mobile`
+- `required_apps`: `erpnext`, `hrms`
+- Core Frappe/ERPNext/HRMS tidak dimodifikasi.
+- Site pengembangan: `kebun-sawit.localhost`
 
-You can install this app using the [bench](https://github.com/frappe/bench) CLI:
+## Tahap 1 (selesai)
+
+DocType baru (module `SFA Mobile`):
+
+| DocType | Keterangan |
+|---|---|
+| `SFA Settings` | Single: pengaturan peta, kebijakan kunjungan, lokasi, sinkronisasi |
+| `Route Plan` + child `Route Plan Stop` | Rencana rute mingguan (Senin–Minggu, assignment minggu 1–4) |
+| `Store Visit` | Check-in/check-out outlet (GPS, akurasi, jarak, mock, foto, durasi, alasan tidak order) |
+| `Outlet Request` | Pengajuan outlet baru (NOO) + approval Sales Manager |
+| `Geo Tag Request` | Pengajuan/update koordinat outlet + approval |
+| `Location Log` | Titik lokasi selama jam absensi (consent + retensi) |
+| `Location Consent` | Persetujuan pelacakan lokasi (append-only) |
+| `Sync Log` | Log sinkronisasi perangkat |
+
+Custom Field fixture (`fixtures/custom_field.json`, prefix `custom_sfa_`, module `SFA Mobile`):
+Customer (geo, frekuensi kunjungan, sales person, outlet request, foto dalam), Employee (`custom_sfa_user`, `custom_sfa_default_warehouse`), Employee Checkin (sales person, accuracy, mock), Warehouse (`custom_sfa_is_vehicle_warehouse`), Sales Order/Sales Invoice/Payment Entry (`custom_sfa_uuid`, `custom_sfa_store_visit`, `custom_sfa_sales_person`, `custom_sfa_client_created_at`), Stock Entry (`custom_sfa_uuid`, `custom_sfa_purpose`).
+
+Fixture Role: `Canvasser`.
+
+Setup hooks (`sfa_mobile/setup.py`):
+- `after_install` → default `SFA Settings`
+- `after_sync` / `after_migrate` → pastikan setting, role, dan Custom DocPerm sesuai matriks permission Tahap 0 (memakai Document API / Custom DocPerm, bukan SQL).
+
+## API v1
+
+Semua endpoint ber-`@frappe.whitelist()` di `sfa_mobile.api.v1.*`, wajib login, memeriksa role + scope objek, tanpa `ignore_permissions`.
+
+| Modul | Method |
+|---|---|
+| Auth/config | `sfa_mobile.api.v1.auth.me`, `.app_config` |
+| Absensi | `sfa_mobile.api.v1.attendance.status`, `.checkin`, `.checkout`, `.history` |
+| Lokasi | `sfa_mobile.api.v1.location.consent_status`, `.give_consent`, `.push` |
+| Outlet/NOO/Geo-tag | `sfa_mobile.api.v1.outlet.list_outlets`, `.outlet_detail`, `.nearby`, `.create_request`, `.request_list`, `.request_detail`, `.review_request`, `.create_geo_tag`, `.geo_tag_list`, `.geo_tag_detail`, `.review_geo_tag` |
+| Rute | `sfa_mobile.api.v1.route.generate`, `.reorder`, `.publish`, `.plan_list`, `.plan_detail`, `.today` |
+| Kunjungan | `sfa_mobile.api.v1.visit.checkin`, `.checkout`, `.list_visits`, `.detail` |
+| Sinkron | `sfa_mobile.api.v1.sync.pull`, `.log`, `.logs` |
+
+Cakupan data:
+- Sales User / Canvasser: User Permission `Territory`, `Sales Person` (wajib; default-deny di API), `Warehouse` (untuk stok).
+- Sales Manager: User Permission `Sales Person` pada node tim (tree; descendant otomatis).
+- Sales Order/Sales Invoice/Payment Entry/Store Visit/Route Plan memakai field `sales_person` / `custom_sfa_sales_person` agar filter User Permission standar bekerja.
+
+## Test
 
 ```bash
-cd $PATH_TO_YOUR_BENCH
-bench get-app $URL_OF_THIS_REPO --branch version-16
-bench install-app sfa_mobile
+cd /home/prima-mahartanto/pilot/benches/dev-bench
+bench --site kebun-sawit.localhost run-tests --app sfa_mobile --skip-before-tests
 ```
 
-### Contributing
+Redis bench (`sites/common_site_config.json`) harus aktif di port `13001` (cache) dan `11001` (queue).
+Test mencakup: permission standar (Customer/Sales Order/Canvasser/Employee Checkin), NOO + approval/reject, geo-tag, cakupan wilayah & tim, generator rute nearest neighbor + frekuensi + reorder/publish/today, check-in/out kunjungan (radius, mock, idempotensi, imutabilitas, ownership), absensi Employee Checkin, consent & Location Log (window absensi, idempotensi), konfigurasi aman & sinkronisasi master.
 
-This app uses `pre-commit` for code formatting and linting. Please [install pre-commit](https://pre-commit.com/#installation) and enable it for this repository:
+## Tahap 2 (selesai) — dukungan aplikasi Flutter
 
-```bash
-cd apps/sfa_mobile
-pre-commit install
-```
+- OAuth Client publik `sfa-mobile` dibuat/dijaga oleh `sfa_mobile/setup.py` → `ensure_oauth_client()` (dipanggil dari `after_sync`/`after_migrate`):
+  - `token_endpoint_auth_method = None` (public client, tanpa client secret)
+  - `grant_type = Authorization Code`, `response_type = Code`, `skip_authorization = 1`
+  - PKCE S256 (divalidasi oleh core Frappe `frappe/oauth.py`)
+  - `default_redirect_uri` dan `redirect_uris`: `sfa_mobile://oauth/callback`
+  - `scopes = all`, `allowed_roles`: Sales User, Canvasser, Sales Manager, Accounts User, Stock User
+  - Idempoten; rename ke `client_id = sfa-mobile` memakai `frappe.rename_doc(..., rebuild_search=False)` (Document API).
+- Aplikasi Flutter ada di `/home/prima-mahartanto/development/sfa_mobile_app`.
+- Test baru: `sfa_mobile/tests/test_oauth_setup.py` (konfigurasi klien, validasi redirect URI, idempotensi).
 
-Pre-commit is configured to use the following tools for checking and formatting your code:
+Total test backend Tahap 2: 29 test lulus.
 
-- ruff
-- eslint
-- prettier
-- pyupgrade
+## Tahap 3 (selesai) — cek stok, promo, Sales Order, sinkron offline
 
-### License
+Helper baru: `sfa_mobile/utils/catalog.py` (gudang sesuai User Permission, stok `Bin`, harga/promo via
+`erpnext.stock.get_item_details.get_item_details`, status limit piutang, warning stok/piutang).
 
-mit
+API v1 baru:
+
+| Modul | Method | Keterangan |
+|---|---|---|
+| Stok | `stock.search_items`, `stock.item_detail`, `stock.availability` | Cari nama/kode/barcode; stok per gudang sesuai User Permission `Warehouse`; `available = actual - reserved`; satuan & konversi; harga/promo dihitung server |
+| Order | `order.create_draft`, `order.update_draft`, `order.list_orders`, `order.detail` | Draft Sales Order (uuid idempotent, harga/diskon dari server, warning stok kurang & limit piutang); scope Sales Person/Territory; update draft dengan cek konflik `modified` |
+| Order | `order.submit`, `order.close` | Hanya Sales Manager; submit/close memakai Document API standar (workflow existing otomatis `Disetujui`, close via `update_status("Closed")`) |
+| Order/Outlet | `order.credit_status`, `outlet.credit_status` | Limit, piutang, sisa, proyeksi, `credit_limit_action` |
+| Sinkron | `sync.pull` (diperluas), `sync.push` (baru) | Pull: item + barcode/UOM, warehouse, snapshot stok, Pricing Rule aktif, order terbaru. Push: batch operasi idempoten (`sales_order`, `sales_order_update`, `visit_checkin`, `visit_checkout`, `geo_tag`, `outlet_request`) dengan hasil per operasi `success/exists/conflict/failed` dan savepoint per operasi |
+
+Catatan permission:
+- `Item` untuk `Sales Manager` diberi `read` lewat Custom DocPerm (setup.py) karena validasi standar Sales Order memanggil `get_item_details` saat submit (engine tetap core, tanpa ubah core).
+- Endpoint stok wajib User Permission `Warehouse` (default-deny) dan hanya membaca `Bin` lewat `frappe.get_all`.
+- Sales User tetap tanpa izin submit/cancel/amend/delete Sales Order; submit/close hanya Sales Manager dan dibatasi User Permission `Sales Person`.
+- Harga, diskon, promo, dan total final selalu dihitung server; nilai `rate`/diskon dari klien diabaikan.
+- SFA Settings: `stock_warning` (tampilkan warning stok), `credit_limit_action` (`Warn`/`Block`), `offline_stock_max_age_hours`, `max_sync_retries`.
+
+Test Tahap 3: `sfa_mobile/tests/test_stock_order_sync.py` (11 test). Total test backend Tahap 3: 40 test lulus.
+
+## Tahap 4 (selesai) — penagihan, supervisi, dashboard, laporan & workspace
+
+Helper bersama: `sfa_mobile/utils/supervision.py` — satu layanan untuk API dan Script Report:
+- Periode `today`/`week`/`month`/custom, scope tim lewat User Permission `Sales Person` (node grup di-expand ke leaf),
+  atribusi transaksi `custom_sfa_sales_person` → fallback `Customer.custom_sfa_sales_person`.
+- Target omset dari Sales Person `targets` (Target Detail + Monthly Distribution, prorata harian).
+- Aktual omset = Sales Invoice submitted (`posting_date`) + porsi Sales Order submitted belum tertagih
+  (`base_grand_total × (100 − per_billed)/100`), piutang dari Sales Invoice outstanding.
+- Metrik call: Total Call (Store Visit Completed distinct customer+tanggal), Effective Call (ada SO/SI
+  submitted tertaut visit), Additional Call (tidak ada di Route Plan Stop hari itu), Target Call (jumlah stop),
+  Strike Rate = Effective/Total×100.
+- Absensi ringkas (Employee Checkin), sinkron terakhir (Sync Log), lokasi terakhir & track hanya dalam
+  consent + jendela absen masuk–pulang + retensi `location_retention_days`.
+- Peringatan: `outside_radius`, `mock_location`, `gps_off`, `mock_attendance`, `stale_outlet`
+  (frekuensi kunjungan 1x/minggu=7, 2x/minggu=4, 3x/minggu=2, 4x/minggu=1, 2x/bulan=15 hari).
+- Dashboard pribadi (`dashboard.me`) dan laporan memakai layanan yang sama sehingga angka konsisten.
+
+API v1 baru:
+
+| Modul | Method | Keterangan |
+|---|---|---|
+| Penagihan | `billing.outstanding` | Faktur outstanding + status jatuh tempo/hari lewat; scope Sales User/Canvasser (Sales Person sendiri), Sales Manager (tim), Accounts User (perusahaan) |
+| Penagihan | `billing.payment_modes` | Daftar Mode of Payment aktif + akun default perusahaan |
+| Penagihan | `billing.payment_draft` | Payment Entry Draft (Receive, `paid_from` akun piutang faktur, `paid_to` akun mode pembayaran/default kas); UUID idempotent (`success/exists/conflict`), alokasi referensi tervalidasi, scope invoice; hanya Sales User/Canvasser/Accounts User (Sales Manager tidak membuat) |
+| Penagihan | `billing.payment_draft_list`, `.payment_draft_detail` | Daftar/detail draft & submitted sesuai scope |
+| Penagihan | `billing.submit_payment` | Konfirmasi pembayaran (submit Payment Entry) hanya `Accounts User`; idempoten `exists` bila sudah submit |
+| Supervisi | `supervision.summary`, `.calls`, `.visits`, `.routes`, `.alerts`, `.team`, `.location` | Hanya `Sales Manager`; seluruh data dibatasi User Permission `Sales Person` tim sendiri. `location` memerlukan consent & retensi, jendela absen masuk–pulang, tanggal masa depan ditolak |
+| Dashboard | `dashboard.me` | Ringkasan pribadi (metrik, tren, kunjungan/order terbaru, absensi, piutang); Sales Manager tanpa Sales Person mendapat agregat tim sesuai scope |
+| Sinkron | `sync.push` | Tambah tipe operasi `payment_entry_draft` (antrean offline pembayaran) |
+
+Laporan standar (Script Report, module `SFA Mobile`, diimpor lewat `bench migrate`):
+- `SFA Sales Performance` — target vs capaian, call/strike rate, piutang per Sales Person (`report/sfa_sales_performance/`).
+- `SFA Supervision Alerts` — daftar peringatan supervisi (`report/sfa_supervision_alerts/`).
+- Workspace standar `SFA Mobile` (`workspace/sfa_mobile/sfa_mobile.json`) berisi kartu Laporan SFA,
+  Transaksi SFA, dan Pengaturan SFA.
+- Kedua report memerlukan role `Sales Manager` (atau `System Manager`/Administrator) dan memakai
+  `utils/supervision.py` yang sama dengan API.
+
+Catatan permission Tahap 4 (lewat Custom DocPerm di `setup.py`, tanpa mengubah core):
+- `Payment Entry` → `Sales User` (if_owner=1): read/write/create (submit tetap hanya Accounts User).
+- `Sales Invoice` → `Sales User`: read. Diperlukan karena override HRMS `EmployeePaymentEntry`
+  memanggil `frappe.has_permission("Sales Invoice", "read")` saat validasi Payment Entry; akses tetap
+  dibatasi User Permission Territory/Sales Person dan API penagihan tetap memfilter scope eksplisit.
+- `Accounts User` tetap memakai izin standar untuk membaca Sales Invoice dan submit Payment Entry.
+- Stock User ditolak pada endpoint penagihan/supervisi/dashboard.
+
+Test Tahap 4: `sfa_mobile/tests/test_billing_supervision.py` (11 test) — scope outstanding & jatuh tempo,
+idempotensi/konflik draft pembayaran, penolakan role (Sales User tidak bisa submit, Sales Manager tidak
+membuat draft, Stock User ditolak), submit Accounts User mengurangi outstanding faktur, push sinkron
+`payment_entry_draft`, scope & metrik supervisi (target prorata, omset SO+SI, call/strike/additional),
+rute rencana vs aktual, peringatan (luar radius/mock/GPS mati/mock absensi/outlet lama), consent &
+retensi lokasi, dashboard pribadi, serta eksekusi kedua Script Report dengan angka sama dengan API.
+
+Total test backend Tahap 4: **51 test lulus**.
+
+## Tahap 5 (selesai) — canvasser, stok kendaraan, rekonsiliasi setoran
+
+DocType baru (module `SFA Mobile`):
+- `Canvass Session` — sesi canvasser harian: `uuid` unik, tanggal, sales person, employee, user, company,
+  `vehicle_warehouse` (wajib gudang flag `custom_sfa_is_vehicle_warehouse`), status
+  `Open/Closed/Reconciled/Cancelled`, waktu buka/tutup, kas awal, total invoiced/collected/returns,
+  `cash_expected`, `deposited_amount`, `variance_amount`, stock entry muat/retur, catatan,
+  reconciled_by/at, serta child `Canvass Deposit` (tanggal, mode pembayaran, nominal, referensi, Payment Entry).
+  Validasi controller: hanya satu sesi Open per user per tanggal; jumlah deposit harus sama dengan
+  `deposited_amount`; status Reconciled wajib waktu & user rekonsiliasi.
+- `Canvass Deposit` — child table setoran sesi.
+
+Custom Field fixture baru (module `SFA Mobile`, prefix `custom_sfa_`):
+- `Sales Invoice`, `Payment Entry`, `Stock Entry`: `custom_sfa_canvass_session` (Link `Canvass Session`,
+  read-only, no copy). Semua transaksi canvass wajib tertaut sesi.
+
+Doc events baru (`events.py`, terdaftar di `hooks.py`; core tidak diubah):
+- `Sales Invoice.before_validate` — menolak rate klien yang menyimpang dari harga server
+  (dihitung lewat `get_item_details`; sebelum validasi inti).
+- `Sales Invoice.validate` — invoice canvass wajib sesi `Open` milik user, `update_stock=1`, gudang
+  header & semua item == gudang kendaraan sesi, validasi `return_against` untuk retur, sales person cocok.
+- `Payment Entry.validate` — sesi harus `Open` untuk draft baru (atau belum Reconciled/Cancelled),
+  tipe Receive Customer, referensi wajib Sales Invoice sesi dengan customer sama, sales person cocok.
+- `Stock Entry.validate` — `Load` hanya saat sesi Open, `to_warehouse` == gudang kendaraan dan asal
+  berbeda; `Return` hanya saat sesi Closed, `from_warehouse` == gudang kendaraan dan tujuan berbeda;
+  company cocok.
+
+Helper `sfa_mobile/utils/canvass.py`: lookup sesi/transaksi berdasarkan UUID, sesi Open milik user,
+perhitungan total sesi (`total_invoiced`, `total_returns`, `total_collected`, `cash_collected`,
+`cash_expected = opening_cash + cash_collected - total_returns`, `variance = cash_expected - deposited`
+saat Closed/Reconciled), `apply_session_totals`, data sesi (stock entry muat/retur diturunkan dinamis
+dari `custom_sfa_canvass_session` + `custom_sfa_purpose`), detail invoice/retur + pembayaran, daftar
+item invoice (harga, promo barang gratis, cek stok tersedia gudang kendaraan, akun pendapatan & cost center),
+validator doc_events.
+
+API v1 baru (`sfa_mobile/api/v1/canvass.py`):
+
+| Method | Keterangan |
+|---|---|
+| `canvass.vehicle_warehouses` | Daftar gudang sesuai User Permission `Warehouse` + penanda gudang kendaraan |
+| `canvass.session_open` | Buka sesi (uuid idempotent `success/exists/conflict`), satu sesi Open per user/tanggal, hanya gudang kendaraan |
+| `canvass.current`, `canvass.session_list`, `canvass.session_detail` | Sesi aktif, daftar & detail sesuai scope role |
+| `canvass.session_close` | Tutup sesi canvasser (owner): simpan deposit, hitung total & selisih kas, status Closed |
+| `canvass.session_reconcile` | Rekonsiliasi oleh `Accounts User`: sesi Closed, tanpa SI/PE draft, selisih kas nol, Bin gudang kendaraan nol → status Reconciled |
+| `canvass.vehicle_stock` | Stok per item di gudang kendaraan (actual/available) |
+| `canvass.invoice` | Sales Invoice canvass `update_stock=1` dari gudang kendaraan (hanya Canvasser, sesi Open miliknya, scope customer, harga server, cek stok, submit) |
+| `canvass.create_return` | Sales Invoice retur (`is_return=1`, `return_against`, qty negatif, rate dari faktur asal, validasi sisa qty) |
+| `canvass.payment` | Payment Entry Draft via `billing.payment_draft` dengan `canvass_session`; draft dapat dikonfirmasi `Accounts User` lewat `billing.submit_payment` |
+| `canvass.invoice_detail`, `canvass.history` | Detail nota (item + pembayaran) dan riwayat sesi + nota canvasser |
+| `canvass.stock_load`, `canvass.stock_return` | Stock Entry Material Transfer oleh `Stock User`: muat dari gudang utama ke gudang kendaraan (sesi Open), retur dari gudang kendaraan ke gudang utama (sesi Closed); satu muat & satu retur per sesi; validasi User Permission gudang & stok |
+
+`billing.payment_draft` menerima parameter opsional `canvass_session`; `sync.push` menerima tipe operasi
+baru `canvass_invoice`, `canvass_return`, `canvass_payment` (idempotent per UUID, hasil
+`success/exists/conflict/failed`).
+
+Catatan permission Tahap 5 (diatur lewat DocType permission & Custom DocPerm di `setup.py`):
+- `Canvasser`: Sales Invoice r/w/c/submit (tanpa cancel/amend), Payment Entry r/w/c (submit hanya
+  `Accounts User`), Employee Checkin if_owner, `Canvass Session` r/w/c; seluruh akses dibatasi User
+  Permission `Sales Person`/`Territory`/`Warehouse`.
+- `Sales Manager`: baca `Canvass Session`, invoice canvass tim; tidak membuat invoice canvass.
+- `Accounts User`: baca/tulis `Canvass Session` untuk rekonsiliasi & konfirmasi pembayaran.
+- `Stock User`: baca `Canvass Session` + endpoint lihat gudang kendaraan; hanya boleh muat/retur Stock Entry.
+- Semua penulisan data lewat Document API (tanpa SQL tulis langsung, tanpa `ignore_permissions` untuk aksi pengguna);
+  harga, diskon, promo, total, stok, dan selisih kas dihitung server.
+
+Test Tahap 5: `sfa_mobile/tests/test_canvass.py` (6 test) — buka/tutup sesi idempotent + konflik + scope,
+mutasi stok kendaraan & guard Stock Entry langsung, invoice canvass (harga server, cek stok, guard direct
+Document API), pembayaran/konfirmasi/tutup/rekonsiliasi + selisih kas ditolak, retur + total + over-return
+ditolak, push sinkron ketiga tipe + riwayat/detail/stok kendaraan.
+
+Total test backend Tahap 5: **57 test lulus**.
+
+## Tahap 6 (selesai) — uji update dan `bench migrate` di staging
+
+Staging dedicated: site `sfa-staging.localhost` pada bench `dev-bench` (Frappe 16.67.1, ERPNext 16.64.1,
+HRMS 16.62.0, ERPNext setup `Prima Plantation` / IDR). Skenario update diuji dari commit awal aplikasi
+(`e2bb5b9`) yang dipasang pada staging, lalu kode Tahap 1–5 dipulihkan dan `bench migrate` dijalankan:
+
+- `install-app sfa_mobile` versi awal (belum ada DocType/API/fixture) → update ke kode Tahap 5 →
+  `bench migrate` berhasil membuat 11 DocType module `SFA Mobile` (termasuk `Canvass Session` dan
+  `Canvass Deposit`), 32 Custom Field fixture, 2 Script Report, Workspace `SFA Mobile`, role
+  `Canvasser`, Custom DocPerm, OAuth Client `sfa-mobile`, dan nilai awal `SFA Settings`.
+- `bench migrate` dijalankan berulang (idempotent) tanpa error; `after_migrate` aman diulang.
+- Seluruh 57 test backend lulus pada staging **setelah update**, dan seluruh 57 test tetap lulus pada
+  site pengembangan `kebun-sawit.localhost`.
+
+Perbaikan portabilitas hasil uji staging (tanpa mengubah core):
+- `utils/context.py`: helper `existing_fields(doctype, fields)` memfilter field berdasarkan kolom tabel
+  dan meta DocType. Dipakai `api/v1/order.py` (list/detail/`_order_data`) dan `utils/supervision.py`
+  (recent orders dashboard) sehingga `workflow_state` hanya dikueri bila kolomnya ada. Site dengan
+  Workflow Sales Order existing (seperti `kebun-sawit.localhost`) tetap menampilkan `Draf`/`Disetujui`;
+  site ERPNext bersih tanpa Workflow tetap berfungsi (`doc.submit()` standar, tanpa error kolom).
+- `update_draft` memakai `doc.get("workflow_state")` sehingga aman tanpa Workflow.
+- Test dibuat mandiri terhadap site bersih: `SFATestCase` membuat item dasar dengan fallback Item Group
+  (`Sparepart` → leaf group pertama), `SFAStage3TestCase` memakai `cls.item_group`, dan test permissions/
+  pull tidak lagi bergantung pada Item existing di site.
+
+Catatan staging:
+- ERPNext pada site baru membutuhkan setup wizard (Company, Fiscal Year, akun default) sebelum test;
+  bahasa site juga perlu diisi (`System Settings.language = en`) agar validasi Jinja/Email Template core
+  tidak gagal saat setup.
+- Data uji tidak tertinggal di staging maupun dev (`Canvass Session`, `Store Visit`, `Sync Log`,
+  `Location Log`, Customer/Item `_Test SFA` = 0); `SFA Settings` staging diset `IDR`, `OSM`, retry 5.
+- Core `frappe`, `erpnext`, `hrms` tetap bersih (`git status --porcelain` kosong).

@@ -1,0 +1,335 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "creation": "2026-12-29 18:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 0,
+ "engine": "InnoDB",
+ "field_order": [
+  "enabled",
+  "section_defaults",
+  "default_company",
+  "currency",
+  "column_break_defaults",
+  "section_map",
+  "map_provider",
+  "osm_tile_url",
+  "osm_tile_attribution",
+  "osm_min_zoom",
+  "osm_max_zoom",
+  "column_break_map",
+  "google_mobile_api_key",
+  "google_server_api_key",
+  "geocoding_provider",
+  "places_provider",
+  "route_optimization_provider",
+  "vroom_url",
+  "osrm_url",
+  "section_visit",
+  "max_checkin_distance_meters",
+  "min_gps_accuracy_meters",
+  "mock_location_action",
+  "require_photo",
+  "column_break_visit",
+  "require_reason_no_order",
+  "allow_checkin_outside_radius",
+  "section_location",
+  "location_tracking_enabled",
+  "location_update_interval_seconds",
+  "location_distance_filter_meters",
+  "location_batch_size",
+  "column_break_location",
+  "location_retention_days",
+  "require_location_consent",
+  "section_sales",
+  "credit_limit_action",
+  "stock_warning",
+  "sync_page_size",
+  "max_sync_retries",
+  "column_break_sales",
+  "offline_stock_max_age_hours",
+  "visit_no_order_reasons"
+ ],
+ "fields": [
+  {
+   "fieldname": "enabled",
+   "fieldtype": "Check",
+   "label": "Enabled",
+   "default": "1"
+  },
+  {
+   "fieldname": "section_defaults",
+   "fieldtype": "Section Break",
+   "label": "Defaults"
+  },
+  {
+   "fieldname": "default_company",
+   "fieldtype": "Link",
+   "label": "Default Company",
+   "options": "Company"
+  },
+  {
+   "fieldname": "currency",
+   "fieldtype": "Link",
+   "label": "Currency",
+   "options": "Currency"
+  },
+  {
+   "fieldname": "column_break_defaults",
+   "fieldtype": "Column Break",
+   "label": "Column Break Defaults"
+  },
+  {
+   "fieldname": "section_map",
+   "fieldtype": "Section Break",
+   "label": "Map & Geocoding"
+  },
+  {
+   "fieldname": "map_provider",
+   "fieldtype": "Select",
+   "label": "Map Provider",
+   "options": "OSM\nGoogle"
+  },
+  {
+   "fieldname": "osm_tile_url",
+   "fieldtype": "Data",
+   "label": "OSM Tile URL"
+  },
+  {
+   "fieldname": "osm_tile_attribution",
+   "fieldtype": "Small Text",
+   "label": "OSM Tile Attribution"
+  },
+  {
+   "fieldname": "osm_min_zoom",
+   "fieldtype": "Int",
+   "label": "OSM Min Zoom",
+   "default": "3"
+  },
+  {
+   "fieldname": "osm_max_zoom",
+   "fieldtype": "Int",
+   "label": "OSM Max Zoom",
+   "default": "19"
+  },
+  {
+   "fieldname": "column_break_map",
+   "fieldtype": "Column Break",
+   "label": "Column Break Map"
+  },
+  {
+   "fieldname": "google_mobile_api_key",
+   "fieldtype": "Data",
+   "label": "Google Mobile API Key"
+  },
+  {
+   "fieldname": "google_server_api_key",
+   "fieldtype": "Password",
+   "label": "Google Server API Key"
+  },
+  {
+   "fieldname": "geocoding_provider",
+   "fieldtype": "Select",
+   "label": "Geocoding Provider",
+   "options": "Server\nGoogle"
+  },
+  {
+   "fieldname": "places_provider",
+   "fieldtype": "Select",
+   "label": "Places Provider",
+   "options": "None\nGoogle"
+  },
+  {
+   "fieldname": "route_optimization_provider",
+   "fieldtype": "Select",
+   "label": "Route Optimization Provider",
+   "options": "None\nVROOM\nGoogle"
+  },
+  {
+   "fieldname": "vroom_url",
+   "fieldtype": "Data",
+   "label": "VROOM URL"
+  },
+  {
+   "fieldname": "osrm_url",
+   "fieldtype": "Data",
+   "label": "OSRM URL"
+  },
+  {
+   "fieldname": "section_visit",
+   "fieldtype": "Section Break",
+   "label": "Visit Policy"
+  },
+  {
+   "fieldname": "max_checkin_distance_meters",
+   "fieldtype": "Int",
+   "label": "Max Check-in Distance (m)",
+   "default": "100"
+  },
+  {
+   "fieldname": "min_gps_accuracy_meters",
+   "fieldtype": "Float",
+   "label": "Min GPS Accuracy (m)",
+   "default": "30"
+  },
+  {
+   "fieldname": "mock_location_action",
+   "fieldtype": "Select",
+   "label": "Mock Location Action",
+   "options": "Block\nWarn"
+  },
+  {
+   "fieldname": "require_photo",
+   "fieldtype": "Check",
+   "label": "Require Photo",
+   "default": "1"
+  },
+  {
+   "fieldname": "column_break_visit",
+   "fieldtype": "Column Break",
+   "label": "Column Break Visit"
+  },
+  {
+   "fieldname": "require_reason_no_order",
+   "fieldtype": "Check",
+   "label": "Require Reason No Order",
+   "default": "1"
+  },
+  {
+   "fieldname": "allow_checkin_outside_radius",
+   "fieldtype": "Check",
+   "label": "Allow Check-in Outside Radius",
+   "default": "1"
+  },
+  {
+   "fieldname": "section_location",
+   "fieldtype": "Section Break",
+   "label": "Location Tracking"
+  },
+  {
+   "fieldname": "location_tracking_enabled",
+   "fieldtype": "Check",
+   "label": "Location Tracking Enabled",
+   "default": "1"
+  },
+  {
+   "fieldname": "location_update_interval_seconds",
+   "fieldtype": "Int",
+   "label": "Location Update Interval (s)",
+   "default": "60"
+  },
+  {
+   "fieldname": "location_distance_filter_meters",
+   "fieldtype": "Int",
+   "label": "Location Distance Filter (m)",
+   "default": "25"
+  },
+  {
+   "fieldname": "location_batch_size",
+   "fieldtype": "Int",
+   "label": "Location Batch Size",
+   "default": "50"
+  },
+  {
+   "fieldname": "column_break_location",
+   "fieldtype": "Column Break",
+   "label": "Column Break Location"
+  },
+  {
+   "fieldname": "location_retention_days",
+   "fieldtype": "Int",
+   "label": "Location Retention (days)",
+   "default": "30"
+  },
+  {
+   "fieldname": "require_location_consent",
+   "fieldtype": "Check",
+   "label": "Require Location Consent",
+   "default": "1"
+  },
+  {
+   "fieldname": "section_sales",
+   "fieldtype": "Section Break",
+   "label": "Sales & Sync"
+  },
+  {
+   "fieldname": "credit_limit_action",
+   "fieldtype": "Select",
+   "label": "Credit Limit Action",
+   "options": "Warn\nBlock"
+  },
+  {
+   "fieldname": "stock_warning",
+   "fieldtype": "Check",
+   "label": "Stock Warning",
+   "default": "1"
+  },
+  {
+   "fieldname": "sync_page_size",
+   "fieldtype": "Int",
+   "label": "Sync Page Size",
+   "default": "200"
+  },
+  {
+   "fieldname": "max_sync_retries",
+   "fieldtype": "Int",
+   "label": "Max Sync Retries",
+   "default": "5"
+  },
+  {
+   "fieldname": "column_break_sales",
+   "fieldtype": "Column Break",
+   "label": "Column Break Sales"
+  },
+  {
+   "fieldname": "offline_stock_max_age_hours",
+   "fieldtype": "Int",
+   "label": "Offline Stock Max Age (hours)",
+   "default": "24"
+  },
+  {
+   "fieldname": "visit_no_order_reasons",
+   "fieldtype": "Small Text",
+   "label": "Visit No Order Reasons"
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-29 18:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "SFA Mobile",
+ "name": "SFA Settings",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1
+  },
+  {
+   "role": "Sales Manager",
+   "read": 1
+  },
+  {
+   "role": "Sales User",
+   "read": 1
+  },
+  {
+   "role": "Canvasser",
+   "read": 1
+  },
+  {
+   "role": "Accounts User",
+   "read": 1
+  },
+  {
+   "role": "Stock User",
+   "read": 1
+  }
+ ],
+ "quick_entry": 0,
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1,
+ "issingle": 1
+}

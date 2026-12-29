@@ -1,0 +1,9 @@
+[
+ {
+  "doctype": "Role",
+  "name": "Canvasser",
+  "role_name": "Canvasser",
+  "desk_access": 1,
+  "disabled": 0
+ }
+]

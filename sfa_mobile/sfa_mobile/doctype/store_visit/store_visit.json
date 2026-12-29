@@ -1,0 +1,389 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "creation": "2026-12-29 18:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 0,
+ "engine": "InnoDB",
+ "field_order": [
+  "naming_series",
+  "uuid",
+  "section_visit",
+  "sales_person",
+  "employee",
+  "user",
+  "company",
+  "customer",
+  "customer_name",
+  "territory",
+  "route_plan",
+  "route_plan_stop",
+  "column_break_visit",
+  "status",
+  "geo_status",
+  "device_id",
+  "app_version",
+  "section_checkin",
+  "checkin_time",
+  "checkin_device_time",
+  "column_break_checkin",
+  "checkin_latitude",
+  "checkin_longitude",
+  "checkin_accuracy",
+  "checkin_distance_m",
+  "checkin_photo",
+  "checkin_is_mock",
+  "checkin_mock_detail",
+  "gps_status",
+  "section_checkout",
+  "checkout_time",
+  "checkout_device_time",
+  "column_break_checkout",
+  "checkout_latitude",
+  "checkout_longitude",
+  "checkout_accuracy",
+  "checkout_distance_m",
+  "checkout_photo",
+  "checkout_is_mock",
+  "duration_minutes",
+  "section_outcome",
+  "has_order",
+  "no_order_reason",
+  "no_order_notes",
+  "column_break_outcome",
+  "sales_order",
+  "sales_invoice",
+  "notes"
+ ],
+ "fields": [
+  {
+   "fieldname": "naming_series",
+   "fieldtype": "Select",
+   "label": "Naming Series",
+   "options": "SV-.YYYY.-.#####",
+   "default": "SV-.YYYY.-.#####",
+   "reqd": 1,
+   "hidden": 1
+  },
+  {
+   "fieldname": "uuid",
+   "fieldtype": "Data",
+   "label": "UUID",
+   "reqd": 1,
+   "unique": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "section_visit",
+   "fieldtype": "Section Break",
+   "label": "Kunjungan"
+  },
+  {
+   "fieldname": "sales_person",
+   "fieldtype": "Link",
+   "label": "Sales Person",
+   "options": "Sales Person",
+   "reqd": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "employee",
+   "fieldtype": "Link",
+   "label": "Employee",
+   "options": "Employee",
+   "reqd": 1
+  },
+  {
+   "fieldname": "user",
+   "fieldtype": "Link",
+   "label": "User",
+   "options": "User",
+   "reqd": 1
+  },
+  {
+   "fieldname": "company",
+   "fieldtype": "Link",
+   "label": "Company",
+   "options": "Company",
+   "reqd": 1
+  },
+  {
+   "fieldname": "customer",
+   "fieldtype": "Link",
+   "label": "Customer",
+   "options": "Customer",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "customer_name",
+   "fieldtype": "Data",
+   "label": "Customer Name",
+   "fetch_from": "customer.customer_name",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "territory",
+   "fieldtype": "Link",
+   "label": "Territory",
+   "options": "Territory",
+   "fetch_from": "customer.territory",
+   "read_only": 1
+  },
+  {
+   "fieldname": "route_plan",
+   "fieldtype": "Link",
+   "label": "Route Plan",
+   "options": "Route Plan"
+  },
+  {
+   "fieldname": "route_plan_stop",
+   "fieldtype": "Link",
+   "label": "Route Plan Stop",
+   "options": "Route Plan Stop"
+  },
+  {
+   "fieldname": "column_break_visit",
+   "fieldtype": "Column Break",
+   "label": "Column Break Visit"
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "options": "Checked In\nCompleted\nCancelled",
+   "default": "Checked In",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "geo_status",
+   "fieldtype": "Select",
+   "label": "Geo Status",
+   "options": "Within Radius\nOutside Radius\nUnknown",
+   "read_only": 1
+  },
+  {
+   "fieldname": "device_id",
+   "fieldtype": "Data",
+   "label": "Device ID"
+  },
+  {
+   "fieldname": "app_version",
+   "fieldtype": "Data",
+   "label": "App Version"
+  },
+  {
+   "fieldname": "section_checkin",
+   "fieldtype": "Section Break",
+   "label": "Check-in"
+  },
+  {
+   "fieldname": "checkin_time",
+   "fieldtype": "Datetime",
+   "label": "Check-in Time (Server)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "checkin_device_time",
+   "fieldtype": "Datetime",
+   "label": "Check-in Device Time"
+  },
+  {
+   "fieldname": "column_break_checkin",
+   "fieldtype": "Column Break",
+   "label": "Column Break Checkin"
+  },
+  {
+   "fieldname": "checkin_latitude",
+   "fieldtype": "Float",
+   "label": "Check-in Latitude",
+   "reqd": 1
+  },
+  {
+   "fieldname": "checkin_longitude",
+   "fieldtype": "Float",
+   "label": "Check-in Longitude",
+   "reqd": 1
+  },
+  {
+   "fieldname": "checkin_accuracy",
+   "fieldtype": "Float",
+   "label": "Check-in Accuracy (m)"
+  },
+  {
+   "fieldname": "checkin_distance_m",
+   "fieldtype": "Float",
+   "label": "Check-in Distance (m)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "checkin_photo",
+   "fieldtype": "Attach Image",
+   "label": "Check-in Photo"
+  },
+  {
+   "fieldname": "checkin_is_mock",
+   "fieldtype": "Check",
+   "label": "Check-in Mock Location"
+  },
+  {
+   "fieldname": "checkin_mock_detail",
+   "fieldtype": "Small Text",
+   "label": "Check-in Mock Detail"
+  },
+  {
+   "fieldname": "gps_status",
+   "fieldtype": "Select",
+   "label": "GPS Status",
+   "options": "On\nOff\nDenied",
+   "default": "On"
+  },
+  {
+   "fieldname": "section_checkout",
+   "fieldtype": "Section Break",
+   "label": "Check-out"
+  },
+  {
+   "fieldname": "checkout_time",
+   "fieldtype": "Datetime",
+   "label": "Check-out Time (Server)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "checkout_device_time",
+   "fieldtype": "Datetime",
+   "label": "Check-out Device Time"
+  },
+  {
+   "fieldname": "column_break_checkout",
+   "fieldtype": "Column Break",
+   "label": "Column Break Checkout"
+  },
+  {
+   "fieldname": "checkout_latitude",
+   "fieldtype": "Float",
+   "label": "Check-out Latitude"
+  },
+  {
+   "fieldname": "checkout_longitude",
+   "fieldtype": "Float",
+   "label": "Check-out Longitude"
+  },
+  {
+   "fieldname": "checkout_accuracy",
+   "fieldtype": "Float",
+   "label": "Check-out Accuracy (m)"
+  },
+  {
+   "fieldname": "checkout_distance_m",
+   "fieldtype": "Float",
+   "label": "Check-out Distance (m)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "checkout_photo",
+   "fieldtype": "Attach Image",
+   "label": "Check-out Photo"
+  },
+  {
+   "fieldname": "checkout_is_mock",
+   "fieldtype": "Check",
+   "label": "Check-out Mock Location"
+  },
+  {
+   "fieldname": "duration_minutes",
+   "fieldtype": "Int",
+   "label": "Duration (minutes)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "section_outcome",
+   "fieldtype": "Section Break",
+   "label": "Hasil Kunjungan"
+  },
+  {
+   "fieldname": "has_order",
+   "fieldtype": "Check",
+   "label": "Has Order",
+   "default": "0"
+  },
+  {
+   "fieldname": "no_order_reason",
+   "fieldtype": "Select",
+   "label": "No Order Reason",
+   "options": "Toko Tutup\nPemilik Tidak Ada\nStok Masih Ada\nTidak Ada Dana\nHarga Tidak Cocok\nLainnya"
+  },
+  {
+   "fieldname": "no_order_notes",
+   "fieldtype": "Small Text",
+   "label": "No Order Notes"
+  },
+  {
+   "fieldname": "column_break_outcome",
+   "fieldtype": "Column Break",
+   "label": "Column Break Outcome"
+  },
+  {
+   "fieldname": "sales_order",
+   "fieldtype": "Link",
+   "label": "Sales Order",
+   "options": "Sales Order"
+  },
+  {
+   "fieldname": "sales_invoice",
+   "fieldtype": "Link",
+   "label": "Sales Invoice",
+   "options": "Sales Invoice"
+  },
+  {
+   "fieldname": "notes",
+   "fieldtype": "Small Text",
+   "label": "Notes"
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-29 18:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "SFA Mobile",
+ "name": "Store Visit",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "role": "Sales User",
+   "read": 1,
+   "write": 1,
+   "create": 1
+  },
+  {
+   "role": "Canvasser",
+   "read": 1,
+   "write": 1,
+   "create": 1
+  },
+  {
+   "role": "Sales Manager",
+   "read": 1,
+   "write": 1
+  },
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1
+  }
+ ],
+ "quick_entry": 0,
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1,
+ "autoname": "naming_series:",
+ "naming_rule": "By \"Naming Series\" field",
+ "title_field": "customer",
+ "search_fields": "customer,customer_name,sales_person,status,checkin_time"
+}

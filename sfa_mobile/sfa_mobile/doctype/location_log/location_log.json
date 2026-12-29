@@ -1,0 +1,159 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "creation": "2026-12-29 18:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 0,
+ "engine": "InnoDB",
+ "field_order": [
+  "point_uuid",
+  "user",
+  "employee",
+  "sales_person",
+  "column_break_time",
+  "recorded_at",
+  "server_time",
+  "section_position",
+  "latitude",
+  "longitude",
+  "accuracy",
+  "speed",
+  "column_break_device",
+  "is_mock_location",
+  "battery_level",
+  "device_id"
+ ],
+ "fields": [
+  {
+   "fieldname": "point_uuid",
+   "fieldtype": "Data",
+   "label": "Point UUID",
+   "reqd": 1,
+   "unique": 1
+  },
+  {
+   "fieldname": "user",
+   "fieldtype": "Link",
+   "label": "User",
+   "options": "User",
+   "reqd": 1
+  },
+  {
+   "fieldname": "employee",
+   "fieldtype": "Link",
+   "label": "Employee",
+   "options": "Employee",
+   "reqd": 1
+  },
+  {
+   "fieldname": "sales_person",
+   "fieldtype": "Link",
+   "label": "Sales Person",
+   "options": "Sales Person",
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "column_break_time",
+   "fieldtype": "Column Break",
+   "label": "Column Break Time"
+  },
+  {
+   "fieldname": "recorded_at",
+   "fieldtype": "Datetime",
+   "label": "Recorded At",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "server_time",
+   "fieldtype": "Datetime",
+   "label": "Server Time",
+   "read_only": 1
+  },
+  {
+   "fieldname": "section_position",
+   "fieldtype": "Section Break",
+   "label": "Posisi"
+  },
+  {
+   "fieldname": "latitude",
+   "fieldtype": "Float",
+   "label": "Latitude",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "longitude",
+   "fieldtype": "Float",
+   "label": "Longitude",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "accuracy",
+   "fieldtype": "Float",
+   "label": "Accuracy (m)"
+  },
+  {
+   "fieldname": "speed",
+   "fieldtype": "Float",
+   "label": "Speed (m/s)"
+  },
+  {
+   "fieldname": "column_break_device",
+   "fieldtype": "Column Break",
+   "label": "Column Break Device"
+  },
+  {
+   "fieldname": "is_mock_location",
+   "fieldtype": "Check",
+   "label": "Mock Location"
+  },
+  {
+   "fieldname": "battery_level",
+   "fieldtype": "Int",
+   "label": "Battery Level"
+  },
+  {
+   "fieldname": "device_id",
+   "fieldtype": "Data",
+   "label": "Device ID"
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-29 18:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "SFA Mobile",
+ "name": "Location Log",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "role": "Sales User",
+   "read": 1,
+   "create": 1,
+   "if_owner": 1
+  },
+  {
+   "role": "Canvasser",
+   "read": 1,
+   "create": 1,
+   "if_owner": 1
+  },
+  {
+   "role": "Sales Manager",
+   "read": 1
+  },
+  {
+   "role": "System Manager",
+   "read": 1,
+   "delete": 1
+  }
+ ],
+ "quick_entry": 0,
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0,
+ "autoname": "hash",
+ "search_fields": "user,employee,recorded_at"
+}

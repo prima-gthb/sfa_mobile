@@ -1,0 +1,975 @@
+import uuid
+
+import frappe
+from frappe.utils import flt, nowdate
+
+from sfa_mobile.api.v1 import billing as billing_api
+from sfa_mobile.api.v1 import canvass as canvass_api
+from sfa_mobile.api.v1 import sync as sync_api
+from sfa_mobile.tests.base import SFATestCase
+
+
+class SFACanvassTestCase(SFATestCase):
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		frappe.set_user("Administrator")
+		cls._settings_backup = {
+			"mock_location_action": frappe.db.get_single_value("SFA Settings", "mock_location_action"),
+			"require_photo": frappe.db.get_single_value("SFA Settings", "require_photo"),
+		}
+		cls._create_canvass_data()
+		cls.addClassCleanup(cls._cleanup_canvass_data)
+
+	@classmethod
+	def _create_canvass_data(cls):
+		cls.today = nowdate()
+		cls.company_currency = frappe.db.get_value("Company", cls.company, "default_currency")
+		cls.income_account = frappe.db.get_value("Company", cls.company, "default_income_account")
+		cls.expense_account = frappe.db.get_value("Company", cls.company, "default_expense_account")
+		cls.cost_center = frappe.db.get_value("Company", cls.company, "cost_center")
+		cls.wh_main = cls._create_warehouse("Main", vehicle=False)
+		cls.wh_vehicle = cls._create_warehouse("Vehicle", vehicle=True)
+		cls.wh_outside = cls._create_warehouse("Outside", vehicle=False)
+		cls.wh_secret_vehicle = cls._create_warehouse("SecretVehicle", vehicle=True)
+
+		cls.item_code = f"_TEST-SFA-CANVASS-{cls.suffix}"
+		item = frappe.get_doc(
+			{
+				"doctype": "Item",
+				"item_code": cls.item_code,
+				"item_name": f"_Test SFA Canvass Item {cls.suffix}",
+				"item_group": "Services",
+				"stock_uom": "Nos",
+				"is_stock_item": 1,
+				"is_sales_item": 1,
+				"item_defaults": [
+					{
+						"company": cls.company,
+						"income_account": cls.income_account,
+						"expense_account": cls.expense_account,
+					}
+				],
+			}
+		)
+		item.insert()
+		frappe.get_doc(
+			{
+				"doctype": "Item Price",
+				"item_code": cls.item_code,
+				"price_list": "Standard Selling",
+				"price_list_rate": 10000,
+				"uom": "Nos",
+				"currency": cls.company_currency,
+				"valid_from": cls.today,
+			}
+		).insert()
+		cls.stock_entries = [cls._make_stock_receipt(cls.wh_main, 10)]
+
+		# Canvasser
+		cls.user_canvasser = cls._make_user("canvass5", ["Sales User", "Canvasser"])
+		cls.emp_canvasser = cls._make_employee("canvass5", cls.user_canvasser)
+		cls.sp_canvasser = cls._make_sales_person(
+			f"_Test SFA SP canvass5 {cls.suffix}",
+			parent=cls.sp_manager_a,
+			is_group=0,
+			employee=cls.emp_canvasser,
+		)
+		for allow, value in (
+			("Territory", cls.territory_a),
+			("Sales Person", cls.sp_canvasser),
+			("Warehouse", cls.wh_main),
+			("Warehouse", cls.wh_vehicle),
+		):
+			cls._add_user_permission(cls.user_canvasser, allow, value)
+
+		# Stock User
+		cls.user_stock = cls._make_user("stock5", ["Stock User"])
+		for warehouse in (cls.wh_main, cls.wh_vehicle):
+			cls._add_user_permission(cls.user_stock, "Warehouse", warehouse)
+		# Stock user tambahan untuk warehouse terpisah agar bisa menguji batas izin
+		cls.user_stock_outside = cls._make_user("stock5b", ["Stock User"])
+		cls._add_user_permission(cls.user_stock_outside, "Warehouse", cls.wh_outside)
+
+		# Accounts User
+		cls.user_accounts = cls._make_user("accounts5", ["Accounts User"])
+
+		# Manager B untuk uji isolasi tim
+		cls.user_manager_b = cls._make_user("manager5b", ["Sales Manager"])
+		cls._add_user_permission(cls.user_manager_b, "Sales Person", cls.sp_manager_b)
+
+		# Customer milik canvasser & customer territory lain
+		cls.customer_own = cls._make_customer(
+			"CV", cls.territory_a, cls.sp_canvasser, lat=-5.1400, lng=119.4300
+		)
+
+	@classmethod
+	def _create_warehouse(cls, label, vehicle=False):
+		doc = frappe.get_doc(
+			{
+				"doctype": "Warehouse",
+				"warehouse_name": f"_Test SFA CVWH {label} {cls.suffix}",
+				"company": cls.company,
+				"custom_sfa_is_vehicle_warehouse": 1 if vehicle else 0,
+			}
+		)
+		doc.insert()
+		return doc.name
+
+	@classmethod
+	def _make_stock_receipt(cls, warehouse, qty):
+		doc = frappe.get_doc(
+			{
+				"doctype": "Stock Entry",
+				"stock_entry_type": "Material Receipt",
+				"purpose": "Material Receipt",
+				"company": cls.company,
+				"to_warehouse": warehouse,
+				"items": [
+					{
+						"item_code": cls.item_code,
+						"qty": qty,
+						"uom": "Nos",
+						"conversion_factor": 1,
+						"t_warehouse": warehouse,
+						"basic_rate": 5000,
+					}
+				],
+			}
+		)
+		doc.insert()
+		doc.submit()
+		return doc.name
+
+	@classmethod
+	def _cleanup_canvass_data(cls):
+		frappe.set_user("Administrator")
+		try:
+			session_names = frappe.get_all(
+				"Canvass Session", filters={"user": cls.user_canvasser}, pluck="name"
+			) or []
+			for name in frappe.get_all(
+				"Payment Entry",
+				filters={
+					"custom_sfa_canvass_session": ["in", session_names]
+					if session_names
+					else ["in", [""]],
+				},
+				pluck="name",
+			) or []:
+				try:
+					doc = frappe.get_doc("Payment Entry", name)
+					if doc.docstatus == 1:
+						doc.cancel()
+					frappe.delete_doc("Payment Entry", name, ignore_permissions=True, force=True)
+				except Exception:
+					pass
+			for name in frappe.get_all(
+				"Payment Entry",
+				filters={"custom_sfa_sales_person": cls.sp_canvasser},
+				pluck="name",
+			) or []:
+				try:
+					doc = frappe.get_doc("Payment Entry", name)
+					if doc.docstatus == 1:
+						doc.cancel()
+					frappe.delete_doc("Payment Entry", name, ignore_permissions=True, force=True)
+				except Exception:
+					pass
+			invoices = frappe.get_all(
+				"Sales Invoice",
+				filters={"custom_sfa_sales_person": cls.sp_canvasser},
+				fields=["name", "is_return"],
+				order_by="is_return desc",
+			) or []
+			for row in invoices:
+				try:
+					doc = frappe.get_doc("Sales Invoice", row.name)
+					if doc.docstatus == 1:
+						doc.cancel()
+					frappe.delete_doc("Sales Invoice", row.name, ignore_permissions=True, force=True)
+				except Exception:
+					pass
+			for name in session_names:
+				try:
+					frappe.delete_doc("Canvass Session", name, ignore_permissions=True, force=True)
+				except Exception:
+					pass
+			stock_entry_names = set(cls.stock_entries or [])
+			stock_entry_names.update(
+				frappe.get_all(
+					"Stock Entry",
+					filters={"custom_sfa_canvass_session": ["is", "set"]},
+					pluck="name",
+				)
+				or []
+			)
+			for name in stock_entry_names:
+				try:
+					doc = frappe.get_doc("Stock Entry", name)
+					if doc.docstatus == 1:
+						doc.cancel()
+					frappe.delete_doc("Stock Entry", name, ignore_permissions=True, force=True)
+				except Exception:
+					pass
+			for nav in frappe.get_all(
+				"Sales Invoice",
+				filters={"custom_sfa_canvass_session": ["is", "set"]},
+				pluck="name",
+			) or []:
+				try:
+					doc = frappe.get_doc("Sales Invoice", nav)
+					if doc.docstatus == 1:
+						doc.cancel()
+					frappe.delete_doc("Sales Invoice", nav, ignore_permissions=True, force=True)
+				except Exception:
+					pass
+			if frappe.db.exists("Customer", cls.customer_own):
+				try:
+					frappe.delete_doc("Customer", cls.customer_own, ignore_permissions=True, force=True)
+				except Exception:
+					pass
+			for item_price in frappe.get_all(
+				"Item Price", filters={"item_code": cls.item_code}, pluck="name"
+			) or []:
+				try:
+					frappe.delete_doc("Item Price", item_price, ignore_permissions=True, force=True)
+				except Exception:
+					pass
+			if frappe.db.exists("Item", cls.item_code):
+				try:
+					frappe.delete_doc("Item", cls.item_code, ignore_permissions=True, force=True)
+				except Exception:
+					pass
+			for warehouse in (cls.wh_main, cls.wh_vehicle, cls.wh_outside, cls.wh_secret_vehicle):
+				if warehouse and frappe.db.exists("Warehouse", warehouse):
+					try:
+						frappe.delete_doc("Warehouse", warehouse, ignore_permissions=True, force=True)
+					except Exception:
+						pass
+		except Exception:
+			pass
+
+	def setUp(self):
+		super().setUp()
+		frappe.set_user("Administrator")
+		self._savepoint = f"canvass_{uuid.uuid4().hex[:8]}"
+		frappe.db.savepoint(self._savepoint)
+
+	def tearDown(self):
+		frappe.set_user("Administrator")
+		try:
+			frappe.db.rollback(save_point=self._savepoint)
+		except Exception:
+			pass
+		super().tearDown()
+
+	def _open_session(self, opening_cash=50000, vehicle=None, session_date=None):
+		frappe.set_user(self.user_canvasser)
+		result = canvass_api.session_open(
+			uuid=str(uuid.uuid4()),
+			vehicle_warehouse=vehicle or self.wh_vehicle,
+			opening_cash=opening_cash,
+			session_date=session_date,
+		)
+		return result["data"]["session"]["name"]
+
+	def _load_stock(self, session, qty=5, from_warehouse=None, user=None):
+		frappe.set_user(user or self.user_stock)
+		result = canvass_api.stock_load(
+			uuid=str(uuid.uuid4()),
+			session=session,
+			from_warehouse=from_warehouse or self.wh_main,
+			items=[{"item_code": self.item_code, "qty": qty, "uom": "Nos"}],
+		)
+		return result
+
+	def _invoice(self, session, qty=2, customer=None):
+		frappe.set_user(self.user_canvasser)
+		result = canvass_api.invoice(
+			uuid=str(uuid.uuid4()),
+			customer=customer or self.customer_own,
+			items=[{"item_code": self.item_code, "qty": qty, "uom": "Nos"}],
+			session=session,
+		)
+		return result
+
+	def _payment(self, invoice_name, amount=None, mode="Cash"):
+		frappe.set_user(self.user_canvasser)
+		return canvass_api.payment(
+			uuid=str(uuid.uuid4()),
+			sales_invoice=invoice_name,
+			amount=amount,
+			mode_of_payment=mode,
+			reference_no="TRX-CV",
+		)
+
+	def _submit_payment(self, payment_name):
+		frappe.set_user(self.user_accounts)
+		return billing_api.submit_payment(name=payment_name)
+
+	def _bin_qty(self, warehouse, item_code=None):
+		return flt(
+			frappe.db.get_value(
+				"Bin",
+				{"item_code": item_code or self.item_code, "warehouse": warehouse},
+				"actual_qty",
+			)
+		)
+
+	def test_session_open_idempotent_scope_and_close(self):
+		payload = {
+			"uuid": str(uuid.uuid4()),
+			"vehicle_warehouse": self.wh_vehicle,
+			"opening_cash": 50000,
+			"session_date": self.today,
+		}
+		frappe.set_user(self.user_sales1)
+		self.assertRaises(frappe.PermissionError, canvass_api.session_open, **payload)
+		frappe.set_user(self.user_stock)
+		self.assertRaises(frappe.PermissionError, canvass_api.session_open, **payload)
+		frappe.set_user(self.user_canvasser)
+		self.assertRaises(
+			frappe.ValidationError,
+			canvass_api.session_open,
+			uuid=str(uuid.uuid4()),
+			vehicle_warehouse=self.wh_main,
+			opening_cash=0,
+		)
+		self.assertRaises(
+			frappe.PermissionError,
+			canvass_api.session_open,
+			uuid=str(uuid.uuid4()),
+			vehicle_warehouse=self.wh_secret_vehicle,
+			opening_cash=0,
+		)
+
+		opened = canvass_api.session_open(**payload)
+		self.assertEqual(opened["status"], "success")
+		session = opened["data"]["session"]
+		session_name = session["name"]
+		self.assertEqual(session["status"], "Open")
+		self.assertEqual(session["sales_person"], self.sp_canvasser)
+		self.assertEqual(session["employee"], self.emp_canvasser)
+		self.assertEqual(session["user"], self.user_canvasser)
+		self.assertEqual(session["vehicle_warehouse"], self.wh_vehicle)
+		self.assertAlmostEqual(session["opening_cash"], 50000.0, places=2)
+		self.assertAlmostEqual(session["cash_expected"], 50000.0, places=2)
+
+		repeat = canvass_api.session_open(**payload)
+		self.assertEqual(repeat["status"], "exists")
+		self.assertEqual(repeat["data"]["session"]["name"], session_name)
+		conflict = canvass_api.session_open(
+			uuid=payload["uuid"],
+			vehicle_warehouse=self.wh_vehicle,
+			opening_cash=1000,
+			session_date=self.today,
+		)
+		self.assertEqual(conflict["status"], "conflict")
+		self.assertTrue(conflict["data"]["conflict"])
+		self.assertRaises(
+			frappe.ValidationError,
+			canvass_api.session_open,
+			uuid=str(uuid.uuid4()),
+			vehicle_warehouse=self.wh_vehicle,
+			opening_cash=0,
+			session_date=self.today,
+		)
+		current = canvass_api.current()["data"]["session"]
+		self.assertEqual(current["name"], session_name)
+		self.assertEqual(current["status"], "Open")
+		detail = canvass_api.session_detail(session_name)["data"]["session"]
+		self.assertEqual(detail["name"], session_name)
+		own_list = canvass_api.session_list()["data"]["sessions"]
+		self.assertIn(session_name, [row["name"] for row in own_list])
+
+		frappe.set_user(self.user_manager_a)
+		manager_list = canvass_api.session_list()["data"]["sessions"]
+		self.assertIn(session_name, [row["name"] for row in manager_list])
+		self.assertEqual(canvass_api.session_detail(session_name)["data"]["session"]["name"], session_name)
+		frappe.set_user(self.user_manager_b)
+		manager_b_list = canvass_api.session_list()["data"]["sessions"]
+		self.assertNotIn(session_name, [row["name"] for row in manager_b_list])
+		self.assertRaises(
+			frappe.PermissionError, canvass_api.session_detail, session_name
+		)
+		frappe.set_user(self.user_accounts)
+		self.assertIn(
+			session_name, [row["name"] for row in canvass_api.session_list()["data"]["sessions"]]
+		)
+		frappe.set_user(self.user_stock)
+		self.assertIn(
+			session_name, [row["name"] for row in canvass_api.session_list()["data"]["sessions"]]
+		)
+		frappe.set_user(self.user_sales1)
+		self.assertRaises(frappe.PermissionError, canvass_api.session_detail, session_name)
+		self.assertRaises(frappe.PermissionError, canvass_api.session_list)
+
+		frappe.set_user(self.user_manager_a)
+		self.assertRaises(frappe.PermissionError, canvass_api.session_close, name=session_name)
+		frappe.set_user(self.user_accounts)
+		self.assertRaises(frappe.PermissionError, canvass_api.session_close, name=session_name)
+
+		frappe.set_user(self.user_canvasser)
+		closed = canvass_api.session_close(
+			name=session_name,
+			deposited_amount=50000,
+			deposits=[{"mode_of_payment": "Cash", "amount": 50000, "reference_no": "DEP-1"}],
+			notes="tutup sesi",
+		)["data"]["session"]
+		self.assertEqual(closed["status"], "Closed")
+		self.assertAlmostEqual(closed["variance_amount"], 0.0, places=2)
+		self.assertEqual(len(closed["deposits"]), 1)
+		self.assertIsNone(canvass_api.current()["data"]["session"])
+		self.assertRaises(frappe.ValidationError, canvass_api.session_close, name=session_name, deposited_amount=0)
+		self.assertRaises(
+			frappe.ValidationError,
+			canvass_api.invoice,
+			uuid=str(uuid.uuid4()),
+			customer=self.customer_own,
+			items=[{"item_code": self.item_code, "qty": 1, "uom": "Nos"}],
+			session=session_name,
+		)
+
+	def test_stock_load_return_and_permissions(self):
+		session = self._open_session()
+		load_payload = {
+			"uuid": str(uuid.uuid4()),
+			"session": session,
+			"from_warehouse": self.wh_main,
+			"items": [{"item_code": self.item_code, "qty": 5, "uom": "Nos"}],
+		}
+		frappe.set_user(self.user_sales1)
+		self.assertRaises(frappe.PermissionError, canvass_api.stock_load, **load_payload)
+		frappe.set_user(self.user_canvasser)
+		self.assertRaises(frappe.PermissionError, canvass_api.stock_load, **load_payload)
+		frappe.set_user(self.user_stock)
+		loaded = canvass_api.stock_load(**load_payload)
+		self.assertEqual(loaded["status"], "success")
+		entry = loaded["data"]["stock_entry"]
+		self.assertEqual(entry["docstatus"], 1)
+		self.assertEqual(entry["purpose"], "Material Transfer")
+		self.assertEqual(entry["custom_sfa_purpose"], "Load")
+		self.assertEqual(entry["custom_sfa_canvass_session"], session)
+		self.assertEqual(entry["from_warehouse"], self.wh_main)
+		self.assertEqual(entry["to_warehouse"], self.wh_vehicle)
+		self.assertEqual(loaded["data"]["session"]["load_stock_entry"], entry["name"])
+		self.assertAlmostEqual(self._bin_qty(self.wh_main), 5.0)
+		self.assertAlmostEqual(self._bin_qty(self.wh_vehicle), 5.0)
+
+		repeat = canvass_api.stock_load(**load_payload)
+		self.assertEqual(repeat["status"], "exists")
+		self.assertEqual(repeat["data"]["stock_entry"]["name"], entry["name"])
+		self.assertAlmostEqual(self._bin_qty(self.wh_vehicle), 5.0)
+		conflict = canvass_api.stock_load(
+			uuid=load_payload["uuid"],
+			session=session,
+			from_warehouse=self.wh_main,
+			items=[{"item_code": self.item_code, "qty": 3, "uom": "Nos"}],
+		)
+		self.assertEqual(conflict["status"], "conflict")
+		self.assertAlmostEqual(self._bin_qty(self.wh_vehicle), 5.0)
+		self.assertRaises(
+			frappe.ValidationError,
+			canvass_api.stock_load,
+			uuid=str(uuid.uuid4()),
+			session=session,
+			from_warehouse=self.wh_main,
+			items=[{"item_code": self.item_code, "qty": 1, "uom": "Nos"}],
+		)
+		self.assertRaises(
+			frappe.ValidationError,
+			canvass_api.stock_load,
+			uuid=str(uuid.uuid4()),
+			session=session,
+			from_warehouse=self.wh_main,
+			items=[{"item_code": self.item_code, "qty": 10, "uom": "Nos"}],
+		)
+		self.assertRaises(
+			frappe.PermissionError,
+			canvass_api.stock_load,
+			uuid=str(uuid.uuid4()),
+			session=session,
+			from_warehouse=self.wh_outside,
+			items=[{"item_code": self.item_code, "qty": 1, "uom": "Nos"}],
+		)
+		# Direct resource guard: Stock Entry Return saat sesi masih Open harus ditolak
+		frappe.set_user("Administrator")
+		bad_entry = frappe.get_doc(
+			{
+				"doctype": "Stock Entry",
+				"stock_entry_type": "Material Transfer",
+				"purpose": "Material Transfer",
+				"company": self.company,
+				"from_warehouse": self.wh_main,
+				"to_warehouse": self.wh_vehicle,
+				"custom_sfa_uuid": str(uuid.uuid4()),
+				"custom_sfa_canvass_session": session,
+				"custom_sfa_purpose": "Return",
+				"items": [
+					{
+						"item_code": self.item_code,
+						"qty": 1,
+						"uom": "Nos",
+						"conversion_factor": 1,
+						"s_warehouse": self.wh_main,
+						"t_warehouse": self.wh_vehicle,
+						"basic_rate": 5000,
+					}
+				],
+			}
+		)
+		frappe.set_user(self.user_stock)
+		self.assertRaises(frappe.ValidationError, bad_entry.insert)
+
+		# Return stok hanya setelah sesi Closed
+		self.assertRaises(
+			frappe.ValidationError,
+			canvass_api.stock_return,
+			uuid=str(uuid.uuid4()),
+			session=session,
+			to_warehouse=self.wh_main,
+			items=[{"item_code": self.item_code, "qty": 5, "uom": "Nos"}],
+		)
+		frappe.set_user(self.user_canvasser)
+		canvass_api.session_close(name=session, deposited_amount=50000, deposits=[])
+		return_payload = {
+			"uuid": str(uuid.uuid4()),
+			"session": session,
+			"to_warehouse": self.wh_main,
+			"items": [{"item_code": self.item_code, "qty": 5, "uom": "Nos"}],
+		}
+		frappe.set_user(self.user_stock)
+		returned = canvass_api.stock_return(**return_payload)
+		self.assertEqual(returned["status"], "success")
+		return_entry = returned["data"]["stock_entry"]
+		self.assertEqual(return_entry["custom_sfa_purpose"], "Return")
+		self.assertEqual(return_entry["from_warehouse"], self.wh_vehicle)
+		self.assertEqual(return_entry["to_warehouse"], self.wh_main)
+		self.assertEqual(returned["data"]["session"]["return_stock_entry"], return_entry["name"])
+		self.assertAlmostEqual(self._bin_qty(self.wh_vehicle), 0.0)
+		self.assertAlmostEqual(self._bin_qty(self.wh_main), 10.0)
+		again = canvass_api.stock_return(**return_payload)
+		self.assertEqual(again["status"], "exists")
+		self.assertAlmostEqual(self._bin_qty(self.wh_main), 10.0)
+		self.assertRaises(
+			frappe.ValidationError,
+			canvass_api.stock_return,
+			uuid=str(uuid.uuid4()),
+			session=session,
+			to_warehouse=self.wh_main,
+			items=[{"item_code": self.item_code, "qty": 1, "uom": "Nos"}],
+		)
+		self.assertRaises(
+			frappe.PermissionError,
+			canvass_api.stock_return,
+			uuid=str(uuid.uuid4()),
+			session=session,
+			to_warehouse=self.wh_outside,
+			items=[{"item_code": self.item_code, "qty": 1, "uom": "Nos"}],
+		)
+
+	def test_canvass_invoice_stock_pricing_and_guards(self):
+		session = self._open_session()
+		self._load_stock(session, qty=5)
+		payload = {
+			"uuid": str(uuid.uuid4()),
+			"customer": self.customer_own,
+			"items": [{"item_code": self.item_code, "qty": 2, "uom": "Nos", "rate": 1}],
+			"session": session,
+		}
+		frappe.set_user(self.user_sales1)
+		self.assertRaises(frappe.PermissionError, canvass_api.invoice, **payload)
+		frappe.set_user(self.user_stock)
+		self.assertRaises(frappe.PermissionError, canvass_api.invoice, **payload)
+		frappe.set_user(self.user_accounts)
+		self.assertRaises(frappe.PermissionError, canvass_api.invoice, **payload)
+		frappe.set_user(self.user_manager_a)
+		self.assertRaises(frappe.PermissionError, canvass_api.invoice, **payload)
+
+		frappe.set_user(self.user_canvasser)
+		created = canvass_api.invoice(**payload)
+		self.assertEqual(created["status"], "success")
+		invoice = created["data"]["invoice"]
+		self.assertEqual(invoice["docstatus"], 1)
+		self.assertEqual(invoice["update_stock"], 1)
+		self.assertEqual(invoice["set_warehouse"], self.wh_vehicle)
+		self.assertEqual(invoice["custom_sfa_canvass_session"], session)
+		self.assertEqual(invoice["custom_sfa_sales_person"], self.sp_canvasser)
+		self.assertAlmostEqual(invoice["grand_total"], 20000.0, places=2)
+		self.assertAlmostEqual(invoice["outstanding_amount"], 20000.0, places=2)
+		self.assertAlmostEqual(invoice["items"][0]["rate"], 10000.0, places=2)
+		self.assertEqual(invoice["items"][0]["warehouse"], self.wh_vehicle)
+		self.assertAlmostEqual(self._bin_qty(self.wh_vehicle), 3.0)
+		self.assertAlmostEqual(self._bin_qty(self.wh_main), 5.0)
+
+		repeat = canvass_api.invoice(**payload)
+		self.assertEqual(repeat["status"], "exists")
+		self.assertEqual(repeat["data"]["invoice"]["name"], invoice["name"])
+		self.assertAlmostEqual(self._bin_qty(self.wh_vehicle), 3.0)
+		conflict = canvass_api.invoice(
+			uuid=payload["uuid"],
+			customer=self.customer_own,
+			items=[{"item_code": self.item_code, "qty": 3, "uom": "Nos"}],
+			session=session,
+		)
+		self.assertEqual(conflict["status"], "conflict")
+		self.assertAlmostEqual(self._bin_qty(self.wh_vehicle), 3.0)
+		self.assertRaises(
+			frappe.ValidationError,
+			canvass_api.invoice,
+			uuid=str(uuid.uuid4()),
+			customer=self.customer_own,
+			items=[{"item_code": self.item_code, "qty": 4, "uom": "Nos"}],
+			session=session,
+		)
+		self.assertRaises(
+			frappe.PermissionError,
+			canvass_api.invoice,
+			uuid=str(uuid.uuid4()),
+			customer=self.customer_b1,
+			items=[{"item_code": self.item_code, "qty": 1, "uom": "Nos"}],
+			session=session,
+		)
+		self.assertRaises(
+			frappe.PermissionError,
+			canvass_api.invoice,
+			uuid=str(uuid.uuid4()),
+			customer=self.customer_a1,
+			items=[{"item_code": self.item_code, "qty": 1, "uom": "Nos"}],
+			session=session,
+		)
+
+		# Guard direct /api/resource via Document API (doc_events)
+		def direct_doc(**overrides):
+			doc = frappe.get_doc(
+				{
+					"doctype": "Sales Invoice",
+					"customer": self.customer_own,
+					"company": self.company,
+					"posting_date": self.today,
+					"due_date": self.today,
+					"currency": self.company_currency,
+					"conversion_rate": 1,
+					"selling_price_list": "Standard Selling",
+					"price_list_currency": self.company_currency,
+					"plc_conversion_rate": 1,
+					"update_stock": 1,
+					"set_warehouse": self.wh_vehicle,
+					"ignore_pricing_rule": 0,
+					"custom_sfa_uuid": str(uuid.uuid4()),
+					"custom_sfa_canvass_session": session,
+					"custom_sfa_sales_person": self.sp_canvasser,
+					"items": [
+						{
+							"item_code": self.item_code,
+							"qty": 1,
+							"uom": "Nos",
+							"conversion_factor": 1,
+							"rate": 10000,
+							"warehouse": self.wh_vehicle,
+							"income_account": self.income_account,
+							"cost_center": self.cost_center,
+						}
+					],
+				}
+			)
+			for key, value in overrides.items():
+				doc.set(key, value)
+			return doc
+
+		self.assertRaises(
+			frappe.ValidationError, direct_doc(update_stock=0).insert
+		)
+		self.assertRaises(
+			frappe.ValidationError, direct_doc(set_warehouse=self.wh_main).insert
+		)
+		bad_price = direct_doc()
+		bad_price.items[0].rate = 1
+		self.assertRaises(frappe.ValidationError, bad_price.insert)
+		self.assertAlmostEqual(self._bin_qty(self.wh_vehicle), 3.0)
+
+	def test_payment_close_reconcile_and_cash_match(self):
+		session = self._open_session(opening_cash=50000)
+		self._load_stock(session, qty=5)
+		invoice = self._invoice(session, qty=2)["data"]["invoice"]
+		payment_payload = {
+			"uuid": str(uuid.uuid4()),
+			"customer": self.customer_own,
+			"sales_invoice": invoice["name"],
+			"amount": 20000,
+			"mode_of_payment": "Cash",
+			"reference_no": "TRX-CV",
+		}
+		frappe.set_user(self.user_sales1)
+		self.assertRaises(frappe.PermissionError, canvass_api.payment, **payment_payload)
+		frappe.set_user(self.user_stock)
+		self.assertRaises(frappe.PermissionError, canvass_api.payment, **payment_payload)
+		frappe.set_user(self.user_manager_a)
+		self.assertRaises(frappe.PermissionError, canvass_api.payment, **payment_payload)
+
+		frappe.set_user(self.user_canvasser)
+		created = canvass_api.payment(**payment_payload)
+		self.assertEqual(created["status"], "success")
+		payment = created["data"]["payment"]
+		self.assertEqual(payment["docstatus"], 0)
+		self.assertEqual(payment["custom_sfa_canvass_session"], session)
+		self.assertEqual(payment["custom_sfa_sales_person"], self.sp_canvasser)
+		self.assertEqual(payment["party"], self.customer_own)
+		self.assertAlmostEqual(payment["received_amount"], 20000.0, places=2)
+		self.assertEqual(payment["references"][0]["reference_name"], invoice["name"])
+		repeat = canvass_api.payment(**payment_payload)
+		self.assertEqual(repeat["status"], "exists")
+		self.assertEqual(repeat["data"]["payment"]["name"], payment["name"])
+		conflict = canvass_api.payment(
+			uuid=payment_payload["uuid"],
+			sales_invoice=invoice["name"],
+			amount=10000,
+			mode_of_payment="Cash",
+		)
+		self.assertEqual(conflict["status"], "conflict")
+		self.assertEqual(frappe.db.count("Payment Entry", {"custom_sfa_uuid": payment_payload["uuid"]}), 1)
+		self.assertRaises(frappe.PermissionError, billing_api.submit_payment, name=payment["name"])
+
+		frappe.set_user(self.user_accounts)
+		submitted = billing_api.submit_payment(name=payment["name"])
+		self.assertEqual(submitted["status"], "success")
+		self.assertEqual(submitted["data"]["payment"]["docstatus"], 1)
+		self.assertAlmostEqual(
+			flt(frappe.db.get_value("Sales Invoice", invoice["name"], "outstanding_amount")), 0.0
+		)
+
+		frappe.set_user(self.user_canvasser)
+		detail = canvass_api.session_detail(session)["data"]["session"]
+		self.assertAlmostEqual(detail["total_invoiced"], 20000.0, places=2)
+		self.assertAlmostEqual(detail["total_collected"], 20000.0, places=2)
+		self.assertAlmostEqual(detail["total_returns"], 0.0, places=2)
+		self.assertAlmostEqual(detail["cash_expected"], 70000.0, places=2)
+		self.assertEqual(detail["payment_count"], 1)
+
+		frappe.set_user(self.user_canvasser)
+		self.assertRaises(
+			frappe.ValidationError,
+			canvass_api.session_close,
+			name=session,
+			deposited_amount=70000,
+			deposits=[{"mode_of_payment": "Cash", "amount": 60000}],
+		)
+		closed = canvass_api.session_close(
+			name=session,
+			deposited_amount=70000,
+			deposits=[{"mode_of_payment": "Cash", "amount": 70000, "reference_no": "DEP-1"}],
+		)["data"]["session"]
+		self.assertEqual(closed["status"], "Closed")
+		self.assertAlmostEqual(closed["cash_expected"], 70000.0, places=2)
+		self.assertAlmostEqual(closed["variance_amount"], 0.0, places=2)
+
+		self.assertRaises(frappe.PermissionError, canvass_api.session_reconcile, name=session)
+		frappe.set_user(self.user_manager_a)
+		self.assertRaises(frappe.PermissionError, canvass_api.session_reconcile, name=session)
+		frappe.set_user(self.user_stock)
+		self.assertRaises(frappe.PermissionError, canvass_api.session_reconcile, name=session)
+		frappe.set_user(self.user_accounts)
+		self.assertRaises(frappe.ValidationError, canvass_api.session_reconcile, name=session)
+
+		self._load_stock_after_close = None
+		returned = self._stock_return(session, 3)
+		self.assertEqual(returned["status"], "success")
+		self.assertAlmostEqual(self._bin_qty(self.wh_vehicle), 0.0)
+		self.assertAlmostEqual(self._bin_qty(self.wh_main), 8.0)
+		frappe.set_user(self.user_accounts)
+		reconciled = canvass_api.session_reconcile(name=session, notes="cocok")["data"]["session"]
+		self.assertEqual(reconciled["status"], "Reconciled")
+		self.assertEqual(reconciled["reconciled_by"], self.user_accounts)
+		self.assertIsNotNone(reconciled["reconciled_at"])
+		self.assertEqual(reconciled["reconcile_notes"], "cocok")
+		self.assertRaises(frappe.ValidationError, canvass_api.session_reconcile, name=session)
+
+		# Sesi kedua: selisih setoran harus ditolak saat rekonsiliasi
+		session2 = self._open_session(opening_cash=10000)
+		frappe.set_user(self.user_canvasser)
+		canvass_api.session_close(name=session2, deposited_amount=9000, deposits=[])
+		frappe.set_user(self.user_accounts)
+		self.assertRaises(frappe.ValidationError, canvass_api.session_reconcile, name=session2)
+
+	def _stock_return(self, session, qty):
+		frappe.set_user(self.user_stock)
+		return canvass_api.stock_return(
+			uuid=str(uuid.uuid4()),
+			session=session,
+			to_warehouse=self.wh_main,
+			items=[{"item_code": self.item_code, "qty": qty, "uom": "Nos"}],
+		)
+
+	def test_return_totals_and_stock(self):
+		session = self._open_session(opening_cash=50000)
+		self._load_stock(session, qty=5)
+		invoice = self._invoice(session, qty=3)["data"]["invoice"]
+		self.assertAlmostEqual(self._bin_qty(self.wh_vehicle), 2.0)
+		return_payload = {
+			"uuid": str(uuid.uuid4()),
+			"return_against": invoice["name"],
+			"items": [{"item_code": self.item_code, "qty": 1, "uom": "Nos"}],
+			"session": session,
+		}
+		frappe.set_user(self.user_sales1)
+		self.assertRaises(frappe.PermissionError, canvass_api.create_return, **return_payload)
+		frappe.set_user(self.user_stock)
+		self.assertRaises(frappe.PermissionError, canvass_api.create_return, **return_payload)
+		frappe.set_user(self.user_manager_a)
+		self.assertRaises(frappe.PermissionError, canvass_api.create_return, **return_payload)
+
+		frappe.set_user(self.user_canvasser)
+		created = canvass_api.create_return(**return_payload)
+		self.assertEqual(created["status"], "success")
+		return_invoice = created["data"]["invoice"]
+		self.assertTrue(return_invoice["is_return"])
+		self.assertEqual(return_invoice["docstatus"], 1)
+		self.assertEqual(return_invoice["return_against"], invoice["name"])
+		self.assertEqual(return_invoice["update_stock"], 1)
+		self.assertEqual(return_invoice["set_warehouse"], self.wh_vehicle)
+		self.assertEqual(return_invoice["custom_sfa_canvass_session"], session)
+		self.assertEqual(return_invoice["custom_sfa_sales_person"], self.sp_canvasser)
+		self.assertAlmostEqual(return_invoice["items"][0]["qty"], -1.0, places=2)
+		self.assertAlmostEqual(return_invoice["items"][0]["rate"], 10000.0, places=2)
+		self.assertAlmostEqual(self._bin_qty(self.wh_vehicle), 3.0)
+		self.assertAlmostEqual(self._bin_qty(self.wh_main), 5.0)
+
+		repeat = canvass_api.create_return(**return_payload)
+		self.assertEqual(repeat["status"], "exists")
+		self.assertEqual(repeat["data"]["invoice"]["name"], return_invoice["name"])
+		self.assertAlmostEqual(self._bin_qty(self.wh_vehicle), 3.0)
+		conflict = canvass_api.create_return(
+			uuid=return_payload["uuid"],
+			return_against=invoice["name"],
+			items=[{"item_code": self.item_code, "qty": 2, "uom": "Nos"}],
+			session=session,
+		)
+		self.assertEqual(conflict["status"], "conflict")
+		self.assertAlmostEqual(self._bin_qty(self.wh_vehicle), 3.0)
+		self.assertRaises(
+			frappe.ValidationError,
+			canvass_api.create_return,
+			uuid=str(uuid.uuid4()),
+			return_against=invoice["name"],
+			items=[{"item_code": self.item_code, "qty": 5, "uom": "Nos"}],
+			session=session,
+		)
+
+		detail = canvass_api.session_detail(session)["data"]["session"]
+		self.assertAlmostEqual(detail["total_invoiced"], 30000.0, places=2)
+		self.assertAlmostEqual(detail["total_returns"], 10000.0, places=2)
+		self.assertAlmostEqual(detail["cash_expected"], 40000.0, places=2)
+		self.assertEqual(detail["return_count"], 1)
+		self.assertEqual(len(detail["invoices"]), 1)
+		self.assertEqual(len(detail["returns"]), 1)
+		frappe.set_user(self.user_canvasser)
+		canvass_api.session_close(name=session, deposited_amount=40000, deposits=[])
+		self.assertRaises(
+			frappe.ValidationError,
+			canvass_api.create_return,
+			uuid=str(uuid.uuid4()),
+			return_against=invoice["name"],
+			items=[{"item_code": self.item_code, "qty": 1, "uom": "Nos"}],
+			session=session,
+		)
+
+	def test_sync_push_history_and_vehicle_stock(self):
+		session = self._open_session()
+		self._load_stock(session, qty=8)
+		invoice_uuid = str(uuid.uuid4())
+		operation = {
+			"op_uuid": str(uuid.uuid4()),
+			"type": "canvass_invoice",
+			"payload": {
+				"uuid": invoice_uuid,
+				"session": session,
+				"customer": self.customer_own,
+				"items": [{"item_code": self.item_code, "qty": 2, "uom": "Nos"}],
+			},
+		}
+		frappe.set_user(self.user_canvasser)
+		pushed = sync_api.push(operations=[operation])["data"]
+		self.assertEqual(pushed["results"][0]["status"], "success")
+		invoice = pushed["results"][0]["data"]["invoice"]
+		self.assertEqual(invoice["custom_sfa_canvass_session"], session)
+		repeat = sync_api.push(operations=[operation])["data"]
+		self.assertEqual(repeat["results"][0]["status"], "exists")
+		self.assertEqual(repeat["results"][0]["data"]["invoice"]["name"], invoice["name"])
+		self.assertEqual(frappe.db.count("Sales Invoice", {"custom_sfa_uuid": invoice_uuid}), 1)
+		self.assertAlmostEqual(self._bin_qty(self.wh_vehicle), 6.0)
+
+		return_operation = {
+			"op_uuid": str(uuid.uuid4()),
+			"type": "canvass_return",
+			"payload": {
+				"uuid": str(uuid.uuid4()),
+				"return_against": invoice["name"],
+				"items": [{"item_code": self.item_code, "qty": 1, "uom": "Nos"}],
+				"session": session,
+			},
+		}
+		returned = sync_api.push(operations=[return_operation])["data"]
+		self.assertEqual(returned["results"][0]["status"], "success")
+		self.assertEqual(
+			returned["results"][0]["data"]["invoice"]["return_against"], invoice["name"]
+		)
+		self.assertAlmostEqual(self._bin_qty(self.wh_vehicle), 7.0)
+
+		payment_operation = {
+			"op_uuid": str(uuid.uuid4()),
+			"type": "canvass_payment",
+			"payload": {
+				"uuid": str(uuid.uuid4()),
+				"sales_invoice": invoice["name"],
+				"amount": 20000,
+				"mode_of_payment": "Cash",
+				"reference_no": "SYNC-CV",
+			},
+		}
+		paid = sync_api.push(operations=[payment_operation])["data"]
+		self.assertEqual(paid["results"][0]["status"], "success")
+		payment = paid["results"][0]["data"]["payment"]
+		self.assertEqual(payment["custom_sfa_canvass_session"], session)
+		self.assertEqual(payment["docstatus"], 0)
+		paid_repeat = sync_api.push(operations=[payment_operation])["data"]
+		self.assertEqual(paid_repeat["results"][0]["status"], "exists")
+		self.assertEqual(paid_repeat["results"][0]["data"]["payment"]["name"], payment["name"])
+
+		history = canvass_api.history()["data"]
+		self.assertIn(session, [row["name"] for row in history["sessions"]])
+		self.assertIn(invoice["name"], [row["name"] for row in history["invoices"]])
+		self.assertIn(returned["results"][0]["data"]["invoice"]["name"], [row["name"] for row in history["invoices"]])
+		frappe.set_user(self.user_sales1)
+		self.assertRaises(frappe.PermissionError, canvass_api.history)
+
+		frappe.set_user(self.user_canvasser)
+		warehouses = canvass_api.vehicle_warehouses()["data"]
+		vehicle_names = [row["name"] for row in warehouses["vehicle_warehouses"]]
+		self.assertIn(self.wh_vehicle, vehicle_names)
+		self.assertNotIn(self.wh_secret_vehicle, vehicle_names)
+		self.assertIn(self.wh_main, [row["name"] for row in warehouses["warehouses"]])
+		stock = canvass_api.vehicle_stock()["data"]
+		self.assertEqual(stock["warehouse"], self.wh_vehicle)
+		self.assertAlmostEqual(stock["items"][0]["actual_qty"], 7.0)
+
+		detail = canvass_api.invoice_detail(invoice["name"])["data"]["invoice"]
+		self.assertEqual(detail["name"], invoice["name"])
+		self.assertEqual(len(detail["items"]), 1)
+		self.assertEqual(detail["items"][0]["warehouse"], self.wh_vehicle)
+		self.assertAlmostEqual(detail["grand_total"], 20000.0, places=2)
+		self.assertIn("payments", detail)
+		frappe.set_user(self.user_manager_a)
+		self.assertEqual(
+			canvass_api.invoice_detail(invoice["name"])["data"]["invoice"]["name"], invoice["name"]
+		)
+		frappe.set_user(self.user_manager_b)
+		self.assertRaises(frappe.PermissionError, canvass_api.invoice_detail, invoice["name"])
+		frappe.set_user(self.user_sales1)
+		self.assertRaises(frappe.PermissionError, canvass_api.invoice_detail, invoice["name"])
+		frappe.set_user(self.user_stock)
+		stock_view = canvass_api.vehicle_stock(session=session)["data"]
+		self.assertAlmostEqual(stock_view["items"][0]["actual_qty"], 7.0)
+		self.assertRaises(
+			frappe.PermissionError, canvass_api.vehicle_stock, warehouse=self.wh_outside
+		)

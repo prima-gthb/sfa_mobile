@@ -1,0 +1,583 @@
+import frappe
+from frappe.utils import cint, flt, now_datetime
+
+from sfa_mobile.api.v1.common import as_bool, get_user_context, server_time
+from sfa_mobile.utils.context import (
+	assert_sales_person_allowed,
+	check_customer_scope,
+	require_roles,
+	require_user_permissions,
+)
+from sfa_mobile.utils.geo import haversine_km, haversine_meters, validate_coordinates
+from sfa_mobile.utils.response import exists, success
+
+FIELD_ROLES = ("Sales User", "Canvasser")
+LIST_ROLES = ("Sales User", "Canvasser", "Sales Manager")
+
+CUSTOMER_FIELDS = [
+	"name",
+	"customer_name",
+	"customer_group",
+	"territory",
+	"mobile_no",
+	"email_id",
+	"image",
+	"default_price_list",
+	"payment_terms",
+	"customer_primary_address",
+	"customer_primary_contact",
+	"custom_sfa_latitude",
+	"custom_sfa_longitude",
+	"custom_sfa_geo_accuracy",
+	"custom_sfa_geo_source",
+	"custom_sfa_geo_updated_at",
+	"custom_sfa_visit_frequency",
+	"custom_sfa_sales_person",
+	"custom_sfa_photo_inside",
+	"custom_sfa_outlet_request",
+]
+
+REQUEST_FIELDS = [
+	"name",
+	"uuid",
+	"status",
+	"prospect_name",
+	"owner_name",
+	"phone",
+	"whatsapp",
+	"email",
+	"territory",
+	"customer_group",
+	"price_list",
+	"company",
+	"address_line1",
+	"address_line2",
+	"city",
+	"state",
+	"pincode",
+	"country",
+	"latitude",
+	"longitude",
+	"accuracy",
+	"photo",
+	"photo_inside",
+	"notes",
+	"sales_person",
+	"requested_by",
+	"reviewed_by",
+	"reviewed_at",
+	"review_notes",
+	"customer",
+	"address",
+	"contact",
+	"creation",
+]
+
+GEO_TAG_FIELDS = [
+	"name",
+	"uuid",
+	"status",
+	"request_type",
+	"customer",
+	"customer_name",
+	"sales_person",
+	"requested_by",
+	"latitude",
+	"longitude",
+	"accuracy",
+	"distance_from_existing_m",
+	"photo",
+	"notes",
+	"reviewed_by",
+	"reviewed_at",
+	"review_notes",
+	"creation",
+]
+
+
+def _doc_data(doc, fields):
+	return {field: doc.get(field) for field in fields}
+
+
+def _default_company(ctx):
+	return ctx.get("company") or frappe.db.get_single_value("SFA Settings", "default_company")
+
+
+def _default_customer_group():
+	group = frappe.db.get_single_value("Selling Settings", "customer_group")
+	if group and frappe.db.exists("Customer Group", group):
+		return group
+	if frappe.db.exists("Customer Group", "Commercial"):
+		return "Commercial"
+	return frappe.db.get_value("Customer Group", {"is_group": 0}, "name")
+
+
+def _default_country(value=None):
+	if value and frappe.db.exists("Country", value):
+		return value
+	if frappe.db.exists("Country", "Indonesia"):
+		return "Indonesia"
+	return frappe.db.get_value("Country", {}, "name")
+
+
+def _is_field_role(roles):
+	return bool(set(roles) & set(FIELD_ROLES))
+
+
+def _is_manager(roles):
+	return bool(set(roles) & {"Sales Manager"})
+
+
+def _ensure_list_scope(roles):
+	user = frappe.session.user
+	if _is_field_role(roles):
+		require_user_permissions("Territory")
+	if _is_manager(roles) and not _is_field_role(roles) and user != "Administrator":
+		require_user_permissions("Sales Person")
+
+
+# ------------------------------------------------------------------ Outlet
+
+
+@frappe.whitelist()
+def list_outlets(search=None, territory=None, limit=50):
+	require_roles(LIST_ROLES)
+	roles = set(frappe.get_roles())
+	_ensure_list_scope(roles)
+	filters = {"disabled": 0}
+	if territory:
+		filters["territory"] = territory
+	or_filters = None
+	if search:
+		like = f"%{search}%"
+		or_filters = {
+			"customer_name": ["like", like],
+			"name": ["like", like],
+			"mobile_no": ["like", like],
+		}
+	rows = frappe.get_list(
+		"Customer",
+		filters=filters,
+		or_filters=or_filters,
+		fields=CUSTOMER_FIELDS,
+		order_by="customer_name asc",
+		limit_page_length=min(max(cint(limit) or 50, 1), 200),
+	)
+	return success(rows)
+
+
+@frappe.whitelist()
+def outlet_detail(customer):
+	require_roles(LIST_ROLES)
+	customer_doc = check_customer_scope(customer)
+	data = {"outlet": _doc_data(customer_doc, CUSTOMER_FIELDS)}
+	if customer_doc.customer_primary_address and frappe.db.exists("Address", customer_doc.customer_primary_address):
+		address = frappe.get_doc("Address", customer_doc.customer_primary_address)
+		data["address"] = {
+			"name": address.name,
+			"address_line1": address.address_line1,
+			"address_line2": address.address_line2,
+			"city": address.city,
+			"state": address.state,
+			"pincode": address.pincode,
+			"country": address.country,
+			"phone": address.phone,
+			"email_id": address.email_id,
+		}
+	if customer_doc.customer_primary_contact and frappe.db.exists("Contact", customer_doc.customer_primary_contact):
+		contact = frappe.get_doc("Contact", customer_doc.customer_primary_contact)
+		data["contact"] = {
+			"name": contact.name,
+			"first_name": contact.first_name,
+			"last_name": contact.last_name,
+			"mobile_no": contact.mobile_no,
+			"phone": contact.phone,
+			"email_id": contact.email_id,
+		}
+	return success(data)
+
+
+@frappe.whitelist()
+def nearby(latitude, longitude, radius_km=10, limit=20):
+	require_roles(LIST_ROLES)
+	roles = set(frappe.get_roles())
+	_ensure_list_scope(roles)
+	lat, lng = validate_coordinates(latitude, longitude)
+	radius = max(flt(radius_km), 0.1)
+	limit = min(max(cint(limit) or 20, 1), 100)
+	rows = frappe.get_list(
+		"Customer",
+		filters={"disabled": 0},
+		fields=["name", "customer_name", "territory", "mobile_no", "customer_primary_address",
+			"custom_sfa_latitude", "custom_sfa_longitude", "custom_sfa_visit_frequency"],
+		limit_page_length=500,
+	)
+	result = []
+	for row in rows:
+		if row.custom_sfa_latitude is None or row.custom_sfa_longitude is None:
+			continue
+		distance = haversine_km(lat, lng, row.custom_sfa_latitude, row.custom_sfa_longitude)
+		if distance is not None and distance <= radius:
+			item = dict(row)
+			item["distance_km"] = round(distance, 3)
+			result.append(item)
+	result.sort(key=lambda r: r["distance_km"])
+	return success(result[:limit])
+
+
+# ------------------------------------------------------------------ Outlet Request (NOO)
+
+
+@frappe.whitelist()
+def create_request(
+	uuid,
+	prospect_name,
+	address_line1,
+	latitude,
+	longitude,
+	territory=None,
+	company=None,
+	owner_name=None,
+	phone=None,
+	whatsapp=None,
+	email=None,
+	customer_group=None,
+	price_list=None,
+	address_line2=None,
+	city=None,
+	state=None,
+	pincode=None,
+	country=None,
+	accuracy=None,
+	photo=None,
+	photo_inside=None,
+	notes=None,
+):
+	require_roles(FIELD_ROLES)
+	ctx = get_user_context(require_employee=True, require_sales_person=True)
+	if not uuid:
+		frappe.throw("uuid wajib diisi.", frappe.ValidationError)
+
+	existing = frappe.db.get_value("Outlet Request", {"uuid": uuid}, "name")
+	if existing:
+		doc = frappe.get_doc("Outlet Request", existing)
+		if doc.sales_person != ctx["sales_person"] and doc.requested_by != frappe.session.user:
+			frappe.throw("Permintaan ini milik sales lain.", frappe.PermissionError)
+		doc.check_permission("read")
+		return exists(_doc_data(doc, REQUEST_FIELDS))
+
+	territories = require_user_permissions("Territory")
+	if not territory:
+		territory = territories[0] if territories and len(territories) == 1 else None
+	if not territory:
+		frappe.throw("territory wajib diisi.", frappe.ValidationError)
+	if territories is not None and territory not in territories:
+		frappe.throw("Wilayah berada di luar wilayah Anda.", frappe.PermissionError)
+
+	company = company or _default_company(ctx)
+	if not company or not frappe.db.exists("Company", company):
+		frappe.throw("company tidak valid.", frappe.ValidationError)
+
+	lat, lng = validate_coordinates(latitude, longitude)
+	doc = frappe.get_doc(
+		{
+			"doctype": "Outlet Request",
+			"uuid": str(uuid),
+			"status": "Pending",
+			"prospect_name": prospect_name,
+			"owner_name": owner_name,
+			"phone": phone,
+			"whatsapp": whatsapp,
+			"email": email,
+			"territory": territory,
+			"company": company,
+			"customer_group": customer_group,
+			"price_list": price_list,
+			"address_line1": address_line1,
+			"address_line2": address_line2,
+			"city": city,
+			"state": state,
+			"pincode": pincode,
+			"country": _default_country(country),
+			"latitude": lat,
+			"longitude": lng,
+			"accuracy": accuracy,
+			"photo": photo,
+			"photo_inside": photo_inside,
+			"notes": notes,
+			"sales_person": ctx["sales_person"],
+			"requested_by": frappe.session.user,
+		}
+	)
+	doc.insert()
+	return success(_doc_data(doc, REQUEST_FIELDS))
+
+
+@frappe.whitelist()
+def request_list(status=None, limit=50):
+	require_roles(LIST_ROLES)
+	roles = set(frappe.get_roles())
+	_ensure_list_scope(roles)
+	filters = {}
+	if status:
+		filters["status"] = status
+	if _is_field_role(roles):
+		ctx = get_user_context(require_employee=True, require_sales_person=True)
+		filters["sales_person"] = ctx["sales_person"]
+	rows = frappe.get_list(
+		"Outlet Request",
+		filters=filters,
+		fields=REQUEST_FIELDS,
+		order_by="creation desc",
+		limit_page_length=min(max(cint(limit) or 50, 1), 200),
+	)
+	return success(rows)
+
+
+@frappe.whitelist()
+def request_detail(name):
+	require_roles(LIST_ROLES)
+	roles = set(frappe.get_roles())
+	doc = frappe.get_doc("Outlet Request", name)
+	doc.check_permission("read")
+	if _is_field_role(roles):
+		ctx = get_user_context(require_employee=True, require_sales_person=True)
+		if doc.sales_person != ctx["sales_person"]:
+			frappe.throw("Permintaan ini milik sales lain.", frappe.PermissionError)
+	return success(_doc_data(doc, REQUEST_FIELDS))
+
+
+def _create_customer_from_request(req):
+	customer = frappe.get_doc(
+		{
+			"doctype": "Customer",
+			"customer_name": req.prospect_name,
+			"customer_type": "Company",
+			"territory": req.territory,
+			"customer_group": req.customer_group or _default_customer_group(),
+			"default_price_list": req.price_list,
+			"mobile_no": req.phone,
+			"image": req.photo,
+			"custom_sfa_photo_inside": req.photo_inside,
+			"custom_sfa_latitude": req.latitude,
+			"custom_sfa_longitude": req.longitude,
+			"custom_sfa_geo_accuracy": req.accuracy,
+			"custom_sfa_geo_source": "NOO",
+			"custom_sfa_geo_updated_at": now_datetime(),
+			"custom_sfa_sales_person": req.sales_person,
+			"custom_sfa_outlet_request": req.name,
+			"sales_team": [{"sales_person": req.sales_person, "allocated_percentage": 100}],
+		}
+	)
+	customer.insert()
+	country = _default_country(req.country)
+	address = frappe.get_doc(
+		{
+			"doctype": "Address",
+			"address_title": req.prospect_name,
+			"address_type": "Billing",
+			"address_line1": req.address_line1,
+			"address_line2": req.address_line2,
+			"city": req.city or req.state or "-",
+			"state": req.state,
+			"pincode": req.pincode,
+			"country": country,
+			"phone": req.phone,
+			"email_id": req.email,
+			"is_primary_address": 1,
+			"is_shipping_address": 1,
+			"links": [{"link_doctype": "Customer", "link_name": customer.name}],
+		}
+	)
+	address.insert()
+	contact = frappe.get_doc(
+		{
+			"doctype": "Contact",
+			"first_name": req.owner_name or req.prospect_name,
+			"is_primary_contact": 1,
+			"links": [{"link_doctype": "Customer", "link_name": customer.name}],
+		}
+	)
+	if req.email:
+		contact.add_email(req.email, is_primary=True)
+	if req.phone:
+		contact.add_phone(req.phone, is_primary_mobile_no=True)
+	contact.insert()
+	customer.customer_primary_address = address.name
+	customer.customer_primary_contact = contact.name
+	customer.save()
+	return customer, address, contact
+
+
+@frappe.whitelist()
+def review_request(name, action, review_notes=None):
+	require_roles(("Sales Manager",))
+	action = (action or "").lower()
+	if action not in ("approve", "reject"):
+		frappe.throw("action harus approve atau reject.", frappe.ValidationError)
+	req = frappe.get_doc("Outlet Request", name)
+	req.check_permission("write")
+	assert_sales_person_allowed(req.sales_person)
+	if req.status != "Pending":
+		frappe.throw("Permintaan sudah direview.", frappe.ValidationError)
+
+	req.review_notes = review_notes
+	req.reviewed_by = frappe.session.user
+	req.reviewed_at = now_datetime()
+
+	if action == "reject":
+		req.status = "Rejected"
+		req.save()
+		return success({"request": _doc_data(req, REQUEST_FIELDS)})
+
+	customer, address, contact = _create_customer_from_request(req)
+	req.status = "Approved"
+	req.customer = customer.name
+	req.address = address.name
+	req.contact = contact.name
+	req.save()
+	return success(
+		{
+			"request": _doc_data(req, REQUEST_FIELDS),
+			"customer": customer.name,
+			"address": address.name,
+			"contact": contact.name,
+		}
+	)
+
+
+# ------------------------------------------------------------------ Geo Tag Request
+
+
+@frappe.whitelist()
+def create_geo_tag(
+	uuid,
+	customer,
+	latitude,
+	longitude,
+	request_type="Update",
+	accuracy=None,
+	photo=None,
+	notes=None,
+):
+	require_roles(FIELD_ROLES)
+	ctx = get_user_context(require_employee=True, require_sales_person=True)
+	if not uuid:
+		frappe.throw("uuid wajib diisi.", frappe.ValidationError)
+	existing = frappe.db.get_value("Geo Tag Request", {"uuid": uuid}, "name")
+	if existing:
+		doc = frappe.get_doc("Geo Tag Request", existing)
+		if doc.sales_person != ctx["sales_person"] and doc.requested_by != frappe.session.user:
+			frappe.throw("Usulan ini milik sales lain.", frappe.PermissionError)
+		doc.check_permission("read")
+		return exists(_doc_data(doc, GEO_TAG_FIELDS))
+
+	customer_doc = check_customer_scope(customer)
+	if customer_doc.get("custom_sfa_sales_person") and customer_doc.custom_sfa_sales_person != ctx["sales_person"]:
+		frappe.throw("Outlet ini bukan milik Sales Person Anda.", frappe.PermissionError)
+	lat, lng = validate_coordinates(latitude, longitude)
+	doc = frappe.get_doc(
+		{
+			"doctype": "Geo Tag Request",
+			"uuid": str(uuid),
+			"status": "Pending",
+			"request_type": request_type or "Update",
+			"customer": customer,
+			"sales_person": ctx["sales_person"],
+			"requested_by": frappe.session.user,
+			"latitude": lat,
+			"longitude": lng,
+			"accuracy": accuracy,
+			"photo": photo,
+			"notes": notes,
+		}
+	)
+	doc.insert()
+	return success(_doc_data(doc, GEO_TAG_FIELDS))
+
+
+@frappe.whitelist()
+def geo_tag_list(status=None, limit=50):
+	require_roles(LIST_ROLES)
+	roles = set(frappe.get_roles())
+	_ensure_list_scope(roles)
+	filters = {}
+	if status:
+		filters["status"] = status
+	if _is_field_role(roles):
+		ctx = get_user_context(require_employee=True, require_sales_person=True)
+		filters["sales_person"] = ctx["sales_person"]
+	rows = frappe.get_list(
+		"Geo Tag Request",
+		filters=filters,
+		fields=GEO_TAG_FIELDS,
+		order_by="creation desc",
+		limit_page_length=min(max(cint(limit) or 50, 1), 200),
+	)
+	return success(rows)
+
+
+@frappe.whitelist()
+def geo_tag_detail(name):
+	require_roles(LIST_ROLES)
+	roles = set(frappe.get_roles())
+	doc = frappe.get_doc("Geo Tag Request", name)
+	doc.check_permission("read")
+	if _is_field_role(roles):
+		ctx = get_user_context(require_employee=True, require_sales_person=True)
+		if doc.sales_person != ctx["sales_person"]:
+			frappe.throw("Usulan ini milik sales lain.", frappe.PermissionError)
+	return success(_doc_data(doc, GEO_TAG_FIELDS))
+
+
+@frappe.whitelist()
+def review_geo_tag(name, action, review_notes=None):
+	require_roles(("Sales Manager",))
+	action = (action or "").lower()
+	if action not in ("approve", "reject"):
+		frappe.throw("action harus approve atau reject.", frappe.ValidationError)
+	req = frappe.get_doc("Geo Tag Request", name)
+	req.check_permission("write")
+	assert_sales_person_allowed(req.sales_person)
+	if req.status != "Pending":
+		frappe.throw("Usulan sudah direview.", frappe.ValidationError)
+
+	req.review_notes = review_notes
+	req.reviewed_by = frappe.session.user
+	req.reviewed_at = now_datetime()
+
+	if action == "reject":
+		req.status = "Rejected"
+		req.save()
+		return success({"request": _doc_data(req, GEO_TAG_FIELDS)})
+
+	customer = frappe.get_doc("Customer", req.customer)
+	customer.custom_sfa_latitude = req.latitude
+	customer.custom_sfa_longitude = req.longitude
+	customer.custom_sfa_geo_accuracy = req.accuracy
+	customer.custom_sfa_geo_source = "Geotag"
+	customer.custom_sfa_geo_updated_at = now_datetime()
+	customer.save()
+
+	req.status = "Approved"
+	req.save()
+	return success(
+		{
+			"request": _doc_data(req, GEO_TAG_FIELDS),
+			"customer": customer.name,
+		}
+	)
+
+
+@frappe.whitelist()
+def credit_status(customer):
+	require_roles(LIST_ROLES)
+	doc = check_customer_scope(customer)
+	ctx = get_user_context()
+	from sfa_mobile.utils.catalog import default_company, get_credit_status
+
+	company = ctx.get("company") or default_company(ctx)
+	status = get_credit_status(doc.name, company=company)
+	settings = frappe.get_cached_doc("SFA Settings")
+	status["credit_limit_action"] = settings.credit_limit_action or "Warn"
+	return success(status)
