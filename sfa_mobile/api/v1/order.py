@@ -2,7 +2,7 @@ import json
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, cint, flt, get_datetime, getdate, now_datetime, nowdate
+from frappe.utils import add_days, cint, flt, getdate, now_datetime, nowdate
 
 from sfa_mobile.api.v1.common import get_user_context
 from sfa_mobile.utils.catalog import (
@@ -22,6 +22,7 @@ from sfa_mobile.utils.context import (
 	require_roles,
 	require_user_permissions,
 )
+from sfa_mobile.utils.dates import parse_client_datetime
 from sfa_mobile.utils.response import conflict, exists, success
 
 FIELD_ROLES = ("Sales User", "Canvasser")
@@ -470,9 +471,7 @@ def create_draft(
 			"custom_sfa_uuid": str(uuid),
 			"custom_sfa_store_visit": visit_name,
 			"custom_sfa_sales_person": ctx["sales_person"],
-			"custom_sfa_client_created_at": get_datetime(client_created_at)
-			if client_created_at
-			else now_datetime(),
+			"custom_sfa_client_created_at": parse_client_datetime(client_created_at) or now_datetime(),
 			"ignore_pricing_rule": 0,
 			"items": rows,
 			"sales_team": [

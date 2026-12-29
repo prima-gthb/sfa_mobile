@@ -8,6 +8,7 @@ from sfa_mobile.utils.context import (
 	require_roles,
 	require_user_permissions,
 )
+from sfa_mobile.utils.dates import parse_client_datetime
 from sfa_mobile.utils.geo import validate_coordinates
 from sfa_mobile.utils.response import exists, success
 
@@ -151,7 +152,7 @@ def checkin(
 			"checkin_latitude": lat,
 			"checkin_longitude": lng,
 			"checkin_accuracy": accuracy,
-			"checkin_device_time": get_datetime(checkin_device_time) if checkin_device_time else None,
+			"checkin_device_time": parse_client_datetime(checkin_device_time),
 			"checkin_photo": photo,
 			"checkin_is_mock": cint(as_bool(is_mock_location)),
 			"gps_status": gps_status or "On",
@@ -202,7 +203,7 @@ def checkout(
 	doc.checkout_latitude = lat
 	doc.checkout_longitude = lng
 	doc.checkout_accuracy = accuracy
-	doc.checkout_device_time = get_datetime(checkout_device_time) if checkout_device_time else None
+	doc.checkout_device_time = parse_client_datetime(checkout_device_time)
 	doc.checkout_photo = photo
 	doc.checkout_is_mock = cint(as_bool(is_mock_location))
 	doc.has_order = cint(as_bool(has_order))

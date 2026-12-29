@@ -1,7 +1,8 @@
 import uuid
+from zoneinfo import ZoneInfo
 
 import frappe
-from frappe.utils import add_days, flt, nowdate
+from frappe.utils import add_days, flt, get_datetime, get_system_timezone, nowdate
 
 from sfa_mobile.api.v1 import order as order_api
 from sfa_mobile.api.v1 import outlet as outlet_api
@@ -367,6 +368,26 @@ class TestOrderApi(SFAStage3TestCase):
 		self.assertEqual(stock_warning["warehouse"], self.wh_b)
 		self.assertAlmostEqual(stock_warning["available_qty"], 3.0)
 		self.assertAlmostEqual(stock_warning["shortage_qty"], 2.0)
+
+	def test_create_draft_accepts_iso_client_created_at_with_timezone(self):
+		frappe.set_user(self.user_sales1)
+		uid = str(uuid.uuid4())
+		res = order_api.create_draft(
+			uuid=uid,
+			customer=self.customer_a1,
+			items=[{"item_code": self.item_code, "qty": 1, "uom": "Nos"}],
+			client_created_at="2026-12-29T21:39:43.150432+00:00",
+		)
+		self.assertEqual(res["status"], "success")
+		expected = (
+			get_datetime("2026-12-29T21:39:43.150432+00:00")
+			.astimezone(ZoneInfo(get_system_timezone()))
+			.replace(tzinfo=None)
+		)
+		stored = frappe.db.get_value(
+			"Sales Order", res["data"]["order"]["name"], "custom_sfa_client_created_at"
+		)
+		self.assertEqual(stored, expected)
 
 	def test_credit_block_and_store_visit_link(self):
 		frappe.set_user("Administrator")

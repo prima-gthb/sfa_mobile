@@ -2,7 +2,7 @@ import json
 
 import frappe
 from frappe import _
-from frappe.utils import cint, flt, get_datetime, now_datetime, strip_html
+from frappe.utils import cint, flt, now_datetime, strip_html
 
 from sfa_mobile.api.v1 import billing as billing_api
 from sfa_mobile.api.v1 import canvass as canvass_api
@@ -16,6 +16,7 @@ from sfa_mobile.utils.catalog import (
 	get_item_list_for_sync,
 )
 from sfa_mobile.utils.context import require_roles, require_user_permissions
+from sfa_mobile.utils.dates import parse_client_datetime
 from sfa_mobile.utils.response import exists, success
 
 FIELD_ROLES = ("Sales User", "Canvasser")
@@ -113,7 +114,7 @@ def pull(since=None):
 
 	customer_filters = {"disabled": 0}
 	if since:
-		customer_filters["modified"] = [">", get_datetime(since)]
+		customer_filters["modified"] = [">", parse_client_datetime(since)]
 	if is_field:
 		customer_filters["territory"] = ["in", territories]
 	elif user != "Administrator":
@@ -331,8 +332,8 @@ def log(
 			"device_id": device_id,
 			"app_version": app_version,
 			"sync_type": sync_type or "Push",
-			"started_at": get_datetime(started_at) if started_at else None,
-			"finished_at": get_datetime(finished_at) if finished_at else now_datetime(),
+			"started_at": parse_client_datetime(started_at),
+			"finished_at": parse_client_datetime(finished_at) or now_datetime(),
 			"status": status or "Success",
 			"total_records": cint(total_records),
 			"success_records": cint(success_records),

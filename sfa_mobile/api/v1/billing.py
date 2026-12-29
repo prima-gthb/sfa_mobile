@@ -2,11 +2,12 @@ import json
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, cint, flt, get_datetime, getdate, now_datetime, nowdate
+from frappe.utils import add_days, cint, flt, getdate, now_datetime, nowdate
 
 from sfa_mobile.api.v1.common import get_user_context, server_time
 from sfa_mobile.utils.catalog import default_company
 from sfa_mobile.utils.context import check_customer_scope, require_roles
+from sfa_mobile.utils.dates import parse_client_datetime
 from sfa_mobile.utils.supervision import resolve_scope_sales_persons
 from sfa_mobile.utils.response import conflict, exists, success
 
@@ -503,9 +504,7 @@ def _build_payment_entry(uuid, customer, amount, parsed, invoices, mode_of_payme
 		"custom_sfa_sales_person": sales_person,
 		"custom_sfa_store_visit": visit_name,
 		"custom_sfa_canvass_session": canvass_session,
-		"custom_sfa_client_created_at": get_datetime(client_created_at)
-		if client_created_at
-		else now_datetime(),
+		"custom_sfa_client_created_at": parse_client_datetime(client_created_at) or now_datetime(),
 		"references": reference_rows,
 	}
 	doc = frappe.get_doc(payload)

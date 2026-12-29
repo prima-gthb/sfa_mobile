@@ -1,9 +1,10 @@
 import frappe
-from frappe.utils import cint, get_datetime, now_datetime
+from frappe.utils import cint, now_datetime
 
 from sfa_mobile.api.v1.common import as_bool, get_user_context, parse_json, server_time
 from sfa_mobile.utils.attendance import has_location_consent
 from sfa_mobile.utils.context import require_roles
+from sfa_mobile.utils.dates import parse_client_datetime
 from sfa_mobile.utils.geo import validate_coordinates
 from sfa_mobile.utils.response import success
 
@@ -89,7 +90,7 @@ def push(points):
 			continue
 		try:
 			lat, lng = validate_coordinates(point.get("latitude"), point.get("longitude"))
-			recorded_at = get_datetime(point.get("recorded_at") or now_datetime())
+			recorded_at = parse_client_datetime(point.get("recorded_at")) or now_datetime()
 		except Exception as e:
 			rejected.append({"index": index, "point_uuid": point_uuid, "error": str(e)})
 			continue
