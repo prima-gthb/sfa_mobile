@@ -7,6 +7,18 @@ app_license = "mit"
 
 required_apps = ["erpnext", "hrms"]
 
+# Apps screen
+# -----------
+add_to_apps_screen = [
+	{
+		"name": app_name,
+		"logo": "/assets/sfa_mobile/images/sfa-mobile-logo.svg",
+		"title": app_title,
+		"route": "/desk/sfa-mobile",
+		"sequence_id": 3,
+	}
+]
+
 # Setup hooks
 # -----------
 after_install = "sfa_mobile.setup.after_install"

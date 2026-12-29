@@ -5,6 +5,7 @@
  "doctype": "DocType",
  "editable_grid": 0,
  "engine": "InnoDB",
+ "icon": "route",
  "field_order": [
   "naming_series",
   "section_basic",
@@ -141,7 +142,7 @@
   }
  ],
  "links": [],
- "modified": "2026-12-29 18:00:00.000000",
+ "modified": "2026-12-30 02:10:00.000000",
  "modified_by": "Administrator",
  "module": "SFA Mobile",
  "name": "Route Plan",

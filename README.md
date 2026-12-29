@@ -134,6 +134,9 @@ Laporan standar (Script Report, module `SFA Mobile`, diimpor lewat `bench migrat
 - `SFA Supervision Alerts` — daftar peringatan supervisi (`report/sfa_supervision_alerts/`).
 - Workspace standar `SFA Mobile` (`workspace/sfa_mobile/sfa_mobile.json`) berisi kartu Laporan SFA,
   Transaksi SFA, dan Pengaturan SFA.
+- Sidebar standar `SFA Mobile` (`sidebar/sfa_mobile/sfa_mobile.json`) dengan ikon lucide per item;
+  app terdaftar di layar Apps lewat `add_to_apps_screen` dengan logo
+  `public/images/sfa-mobile-logo.svg`.
 - Kedua report memerlukan role `Sales Manager` (atau `System Manager`/Administrator) dan memakai
   `utils/supervision.py` yang sama dengan API.
 

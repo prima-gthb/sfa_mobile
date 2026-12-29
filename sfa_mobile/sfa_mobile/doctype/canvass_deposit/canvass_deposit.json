@@ -5,6 +5,7 @@
  "doctype": "DocType",
  "editable_grid": 1,
  "engine": "InnoDB",
+ "icon": "wallet",
  "field_order": [
   "deposit_date",
   "mode_of_payment",
@@ -47,7 +48,7 @@
  "index_web_pages_for_search": 0,
  "istable": 1,
  "links": [],
- "modified": "2026-12-29 20:00:00.000000",
+ "modified": "2026-12-30 02:10:00.000000",
  "modified_by": "Administrator",
  "module": "SFA Mobile",
  "name": "Canvass Deposit",
