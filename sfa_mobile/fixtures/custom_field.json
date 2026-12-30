@@ -6,6 +6,7 @@
   "fieldname": "custom_sfa_latitude",
   "label": "SFA Latitude",
   "fieldtype": "Float",
+  "precision": "9",
   "insert_after": "territory",
   "module": "SFA Mobile"
  },
@@ -16,6 +17,7 @@
   "fieldname": "custom_sfa_longitude",
   "label": "SFA Longitude",
   "fieldtype": "Float",
+  "precision": "9",
   "insert_after": "custom_sfa_latitude",
   "module": "SFA Mobile"
  },
@@ -26,6 +28,7 @@
   "fieldname": "custom_sfa_geo_accuracy",
   "label": "SFA Geo Accuracy",
   "fieldtype": "Float",
+  "precision": "9",
   "insert_after": "custom_sfa_longitude",
   "module": "SFA Mobile"
  },
