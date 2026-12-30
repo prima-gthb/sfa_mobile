@@ -23,6 +23,7 @@ ITEM_SYNC_FIELDS = [
 	"stock_uom",
 	"sales_uom",
 	"is_stock_item",
+	"disabled",
 	"has_batch_no",
 	"has_serial_no",
 	"brand",
@@ -491,9 +492,10 @@ def get_stock_warning_rows(rows, warehouses, customer, company, total_amount=0):
 
 
 def get_item_list_for_sync(limit=1000):
+	# Include disabled items so mobile caches receive deactivations, including incremental pulls.
 	items = frappe.get_all(
 		"Item",
-		filters={"is_sales_item": 1, "disabled": 0},
+		filters={"is_sales_item": 1},
 		fields=ITEM_SYNC_FIELDS,
 		limit=limit,
 		order_by="item_name asc",

@@ -689,6 +689,47 @@ class SFACanvassTestCase(SFATestCase):
 		self.assertRaises(frappe.ValidationError, bad_price.insert)
 		self.assertAlmostEqual(self._bin_qty(self.wh_vehicle), 3.0)
 
+	def test_canvass_invoice_rejects_disabled_item(self):
+		session = self._open_session()
+		self._load_stock(session, qty=5)
+		frappe.set_user("Administrator")
+		item = frappe.get_doc("Item", self.item_code)
+		item.disabled = 1
+		item.save()
+		try:
+			frappe.set_user(self.user_canvasser)
+			with self.assertRaises(frappe.ValidationError):
+				canvass_api.invoice(
+					uuid=str(uuid.uuid4()),
+					customer=self.customer_own,
+					items=[{"item_code": self.item_code, "qty": 1, "uom": "Nos"}],
+					session=session,
+				)
+			uid = str(uuid.uuid4())
+			res = sync_api.push(
+				operations=[
+					{
+						"op_uuid": uid,
+						"type": "canvass_invoice",
+						"payload": {
+							"uuid": uid,
+							"customer": self.customer_own,
+							"session": session,
+							"items": [
+								{"item_code": self.item_code, "qty": 1, "uom": "Nos"}
+							],
+						},
+					}
+				]
+			)["data"]
+			self.assertEqual(res["results"][0]["status"], "failed")
+			self.assertIn("tidak dapat dijual", res["results"][0]["message"])
+		finally:
+			frappe.set_user("Administrator")
+			item.reload()
+			item.disabled = 0
+			item.save()
+
 	def test_payment_close_reconcile_and_cash_match(self):
 		session = self._open_session(opening_cash=50000)
 		self._load_stock(session, qty=5)

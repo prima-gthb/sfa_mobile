@@ -203,6 +203,63 @@ class SFAStage3TestCase(SFATestCase):
 
 
 class TestStockApi(SFAStage3TestCase):
+	def test_stock_active_only_and_disabled_flag(self):
+		frappe.set_user(self.user_sales1)
+		active = stock_api.search_items(
+			search=self.item_code.lower(), customer=self.customer_a1
+		)["data"]
+		self.assertEqual(active["count"], 1)
+		self.assertEqual(active["items"][0]["disabled"], 0)
+
+		frappe.set_user("Administrator")
+		item = frappe.get_doc("Item", self.item_code)
+		item.disabled = 1
+		item.save()
+		try:
+			frappe.set_user(self.user_sales1)
+			hidden = stock_api.search_items(
+				search=self.item_code, customer=self.customer_a1
+			)["data"]
+			self.assertEqual(hidden["count"], 0)
+
+			all_items = stock_api.search_items(
+				search=self.item_code.lower(),
+				customer=self.customer_a1,
+				active_only=0,
+			)["data"]
+			self.assertEqual(all_items["count"], 1)
+			self.assertEqual(all_items["items"][0]["disabled"], 1)
+
+			by_name = stock_api.search_items(
+				search=f"test sfa item {self.suffix}",
+				customer=self.customer_a1,
+				active_only=0,
+			)["data"]
+			self.assertEqual(by_name["count"], 1)
+
+			by_barcode = stock_api.search_items(
+				barcode=self.barcode,
+				customer=self.customer_a1,
+				active_only=0,
+			)["data"]
+			self.assertEqual(by_barcode["count"], 1)
+			self.assertEqual(by_barcode["items"][0]["disabled"], 1)
+
+			with self.assertRaises(frappe.DoesNotExistError):
+				stock_api.item_detail(self.item_code, customer=self.customer_a1)
+			detail = stock_api.item_detail(
+				self.item_code,
+				customer=self.customer_a1,
+				active_only=0,
+			)["data"]["item"]
+			self.assertEqual(detail["item_code"], self.item_code)
+			self.assertEqual(detail["disabled"], 1)
+		finally:
+			frappe.set_user("Administrator")
+			item.reload()
+			item.disabled = 0
+			item.save()
+
 	def test_stock_search_matches_bin_and_scope(self):
 		frappe.set_user(self.user_sales1)
 		res = stock_api.search_items(search=self.item_code, customer=self.customer_a1)
@@ -438,6 +495,62 @@ class TestOrderApi(SFAStage3TestCase):
 				store_visit=visit["name"],
 			)
 
+	def test_disabled_item_rejected_for_order_and_sync_push(self):
+		frappe.set_user(self.user_sales1)
+		created = order_api.create_draft(**self._draft_payload())
+		self.assertEqual(created["status"], "success")
+		order_name = created["data"]["order"]["name"]
+
+		frappe.set_user("Administrator")
+		item = frappe.get_doc("Item", self.item_code)
+		item.disabled = 1
+		item.save()
+		try:
+			frappe.set_user(self.user_sales1)
+			uid = str(uuid.uuid4())
+			with self.assertRaises(frappe.ValidationError):
+				order_api.create_draft(**self._draft_payload(uuid=uid))
+			self.assertFalse(
+				frappe.db.exists("Sales Order", {"custom_sfa_uuid": uid})
+			)
+			with self.assertRaises(frappe.ValidationError):
+				order_api.update_draft(
+					name=order_name,
+					items=[{"item_code": self.item_code, "qty": 1, "uom": "Nos"}],
+				)
+
+			uid_create = str(uuid.uuid4())
+			uid_update = str(uuid.uuid4())
+			res = sync_api.push(
+				operations=[
+					{
+						"op_uuid": uid_create,
+						"type": "sales_order",
+						"payload": self._draft_payload(uuid=uid_create),
+					},
+					{
+						"op_uuid": uid_update,
+						"type": "sales_order_update",
+						"payload": {
+							"name": order_name,
+							"items": [
+								{"item_code": self.item_code, "qty": 1, "uom": "Nos"}
+							],
+						},
+					},
+				]
+			)["data"]
+			by_uuid = {row["op_uuid"]: row for row in res["results"]}
+			self.assertEqual(by_uuid[uid_create]["status"], "failed")
+			self.assertIn("tidak dapat dijual", by_uuid[uid_create]["message"])
+			self.assertEqual(by_uuid[uid_update]["status"], "failed")
+			self.assertIn("tidak dapat dijual", by_uuid[uid_update]["message"])
+		finally:
+			frappe.set_user("Administrator")
+			item.reload()
+			item.disabled = 0
+			item.save()
+
 	def test_idempotency_conflict_and_update(self):
 		frappe.set_user(self.user_sales1)
 		uid = str(uuid.uuid4())
@@ -597,6 +710,28 @@ class TestSyncPushPull(SFAStage3TestCase):
 		self.assertTrue(
 			all(row["warehouse"] == self.wh_a for row in pull2["stock_snapshot"])
 		)
+
+	def test_pull_includes_disabled_items_including_incremental(self):
+		frappe.set_user("Administrator")
+		item = frappe.get_doc("Item", self.item_code)
+		item.disabled = 1
+		item.save()
+		try:
+			frappe.set_user(self.user_sales1)
+			pull = sync_api.pull()["data"]
+			row = next(row for row in pull["items"] if row["name"] == self.item_code)
+			self.assertEqual(row["disabled"], 1)
+
+			incremental = sync_api.pull(since=add_days(nowdate(), -1))["data"]
+			row_inc = next(
+				row for row in incremental["items"] if row["name"] == self.item_code
+			)
+			self.assertEqual(row_inc["disabled"], 1)
+		finally:
+			frappe.set_user("Administrator")
+			item.reload()
+			item.disabled = 0
+			item.save()
 
 	def test_push_idempotent_conflict_and_partial_failure(self):
 		frappe.set_user(self.user_sales1)

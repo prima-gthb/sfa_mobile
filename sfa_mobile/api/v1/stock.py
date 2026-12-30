@@ -18,10 +18,12 @@ from sfa_mobile.utils.response import success
 STOCK_ROLES = ("Sales User", "Canvasser", "Sales Manager")
 
 
-def _find_items(search=None, barcode=None, limit=30):
+def _find_items(search=None, barcode=None, limit=30, active_only=True):
 	limit = min(max(cint(limit) or 30, 1), 100)
 	fields = ITEM_SYNC_FIELDS
-	saleable = {"is_sales_item": 1, "disabled": 0}
+	saleable = {"is_sales_item": 1}
+	if active_only:
+		saleable["disabled"] = 0
 	if barcode:
 		codes = frappe.get_all(
 			"Item Barcode",
@@ -75,6 +77,7 @@ def _find_items(search=None, barcode=None, limit=30):
 
 
 def _shape_item(item, pricing, stock, barcodes, uoms, customer=None, selected_warehouse=None):
+	pricing = pricing or {}
 	conversion_factor = flt(pricing.get("conversion_factor")) or 1
 	stock = stock or {
 		"actual_qty": 0.0,
@@ -101,6 +104,7 @@ def _shape_item(item, pricing, stock, barcodes, uoms, customer=None, selected_wa
 		"stock_uom": item.stock_uom,
 		"sales_uom": item.sales_uom,
 		"is_stock_item": cint(item.is_stock_item),
+		"disabled": cint(item.disabled),
 		"has_batch_no": cint(item.has_batch_no),
 		"has_serial_no": cint(item.has_serial_no),
 		"barcodes": barcodes.get(item.name, []),
@@ -120,8 +124,11 @@ def _shape_item(item, pricing, stock, barcodes, uoms, customer=None, selected_wa
 			"uom": pricing["uom"],
 			"conversion_factor": conversion_factor,
 			"stock_qty": flt(pricing["stock_qty"]),
-		},
-		"promo": pricing["promo"],
+		}
+		if pricing
+		else None,
+		"promo": pricing.get("promo")
+		or {"has_promo": False, "rules": [], "free_items": []},
 		"stock": stock,
 	}
 
@@ -135,17 +142,19 @@ def _build_response(items, customer, customer_doc, company, ctx, allowed, select
 	data_items = []
 	price_list = None
 	for item in items:
-		pricing = get_pricing_details(
-			item.name,
-			customer=customer,
-			customer_doc=customer_doc,
-			company=company,
-			qty=qty,
-			uom=uom,
-			warehouse=price_warehouse,
-			transaction_date=nowdate(),
-		)
-		price_list = pricing["price_list"]
+		pricing = None
+		if not cint(item.disabled):
+			pricing = get_pricing_details(
+				item.name,
+				customer=customer,
+				customer_doc=customer_doc,
+				company=company,
+				qty=qty,
+				uom=uom,
+				warehouse=price_warehouse,
+				transaction_date=nowdate(),
+			)
+			price_list = pricing["price_list"]
 		data_items.append(
 			_shape_item(
 				item,
@@ -201,12 +210,26 @@ def _prepare_scope(customer=None, warehouse=None):
 
 
 @frappe.whitelist()
-def search_items(search=None, barcode=None, customer=None, warehouse=None, qty=1, uom=None, limit=30):
+def search_items(
+	search=None,
+	barcode=None,
+	customer=None,
+	warehouse=None,
+	qty=1,
+	uom=None,
+	limit=30,
+	active_only=1,
+):
 	require_roles(STOCK_ROLES)
 	ctx, company, allowed, selected_warehouse, warehouses_for_stock, customer_doc = _prepare_scope(
 		customer=customer, warehouse=warehouse
 	)
-	items = _find_items(search=search, barcode=barcode, limit=limit)
+	items = _find_items(
+		search=search,
+		barcode=barcode,
+		limit=limit,
+		active_only=bool(cint(active_only)),
+	)
 	return _build_response(
 		items,
 		customer,
@@ -222,16 +245,19 @@ def search_items(search=None, barcode=None, customer=None, warehouse=None, qty=1
 
 
 @frappe.whitelist()
-def item_detail(item_code, customer=None, warehouse=None, qty=1, uom=None):
+def item_detail(item_code, customer=None, warehouse=None, qty=1, uom=None, active_only=1):
 	require_roles(STOCK_ROLES)
 	if not item_code:
 		frappe.throw("item_code wajib diisi.", frappe.ValidationError)
 	ctx, company, allowed, selected_warehouse, warehouses_for_stock, customer_doc = _prepare_scope(
 		customer=customer, warehouse=warehouse
 	)
+	item_filters = {"name": item_code, "is_sales_item": 1}
+	if cint(active_only):
+		item_filters["disabled"] = 0
 	items = frappe.get_list(
 		"Item",
-		filters={"name": item_code, "is_sales_item": 1, "disabled": 0},
+		filters=item_filters,
 		fields=ITEM_SYNC_FIELDS,
 		limit_page_length=1,
 	)
@@ -255,7 +281,12 @@ def item_detail(item_code, customer=None, warehouse=None, qty=1, uom=None):
 
 
 @frappe.whitelist()
-def availability(item_code, customer=None, warehouse=None, qty=1, uom=None):
+def availability(item_code, customer=None, warehouse=None, qty=1, uom=None, active_only=1):
 	return item_detail(
-		item_code=item_code, customer=customer, warehouse=warehouse, qty=qty, uom=uom
+		item_code=item_code,
+		customer=customer,
+		warehouse=warehouse,
+		qty=qty,
+		uom=uom,
+		active_only=active_only,
 	)
