@@ -6,7 +6,7 @@ from frappe.utils import flt, nowdate
 from sfa_mobile.api.v1 import billing as billing_api
 from sfa_mobile.api.v1 import canvass as canvass_api
 from sfa_mobile.api.v1 import sync as sync_api
-from sfa_mobile.tests.base import SFATestCase
+from sfa_mobile.tests.base import SFATestCase, sync_owner_fields
 
 
 class SFACanvassTestCase(SFATestCase):
@@ -711,6 +711,7 @@ class SFACanvassTestCase(SFATestCase):
 					{
 						"op_uuid": uid,
 						"type": "canvass_invoice",
+						**sync_owner_fields(self.user_canvasser),
 						"payload": {
 							"uuid": uid,
 							"customer": self.customer_own,
@@ -922,6 +923,7 @@ class SFACanvassTestCase(SFATestCase):
 		operation = {
 			"op_uuid": str(uuid.uuid4()),
 			"type": "canvass_invoice",
+			**sync_owner_fields(self.user_canvasser),
 			"payload": {
 				"uuid": invoice_uuid,
 				"session": session,
@@ -943,6 +945,7 @@ class SFACanvassTestCase(SFATestCase):
 		return_operation = {
 			"op_uuid": str(uuid.uuid4()),
 			"type": "canvass_return",
+			**sync_owner_fields(self.user_canvasser),
 			"payload": {
 				"uuid": str(uuid.uuid4()),
 				"return_against": invoice["name"],
@@ -960,6 +963,7 @@ class SFACanvassTestCase(SFATestCase):
 		payment_operation = {
 			"op_uuid": str(uuid.uuid4()),
 			"type": "canvass_payment",
+			**sync_owner_fields(self.user_canvasser),
 			"payload": {
 				"uuid": str(uuid.uuid4()),
 				"sales_invoice": invoice["name"],

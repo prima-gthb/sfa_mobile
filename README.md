@@ -261,3 +261,15 @@ Catatan staging:
 - Data uji tidak tertinggal di staging maupun dev (`Canvass Session`, `Store Visit`, `Sync Log`,
   `Location Log`, Customer/Item `_Test SFA` = 0); `SFA Settings` staging diset `IDR`, `OSM`, retry 5.
 - Core `frappe`, `erpnext`, `hrms` tetap bersih (`git status --porcelain` kosong).
+
+## Tahap 1 (selesai) — keamanan data antrean
+
+- `api/v1/sync.py`: setiap operasi `sync.push` wajib membawa metadata `owner_user` + `owner_server`;
+  server menolak operasi tanpa metadata dan operasi yang `owner_user`-nya bukan `frappe.session.user`
+  sebelum savepoint/operasi dijalankan. Pemeriksaan kepemilikan dokumen (sales person/canvasser/user)
+  di setiap endpoint tetap berlaku. Tidak ada DocType/custom field baru.
+- Test: `test_stock_order_sync.TestSyncPushPull.test_push_rejects_missing_or_foreign_owner` menambah
+  cakupan validasi pemilik; fixture operasi di `test_stock_order_sync`, `test_canvass`, dan
+  `test_billing_supervision` diperbarui dengan metadata pemilik.
+- Validasi: modul `test_stock_order_sync` (16), `test_canvass` (7), `test_billing_supervision` (11)
+  lulus pada site dev `site1.localhost` (34 test).

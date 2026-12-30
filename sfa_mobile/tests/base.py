@@ -4,6 +4,13 @@ import frappe
 from frappe.tests import IntegrationTestCase
 
 
+def sync_owner_fields(user=None):
+	return {
+		"owner_user": user or frappe.session.user,
+		"owner_server": "http://test.local",
+	}
+
+
 class SFATestCase(IntegrationTestCase):
 	@classmethod
 	def setUpClass(cls):

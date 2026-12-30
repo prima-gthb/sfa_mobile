@@ -9,7 +9,7 @@ from sfa_mobile.api.v1 import outlet as outlet_api
 from sfa_mobile.api.v1 import stock as stock_api
 from sfa_mobile.api.v1 import sync as sync_api
 from sfa_mobile.api.v1 import visit as visit_api
-from sfa_mobile.tests.base import SFATestCase
+from sfa_mobile.tests.base import SFATestCase, sync_owner_fields
 
 
 class SFAStage3TestCase(SFATestCase):
@@ -526,11 +526,13 @@ class TestOrderApi(SFAStage3TestCase):
 					{
 						"op_uuid": uid_create,
 						"type": "sales_order",
+						**sync_owner_fields(),
 						"payload": self._draft_payload(uuid=uid_create),
 					},
 					{
 						"op_uuid": uid_update,
 						"type": "sales_order_update",
+						**sync_owner_fields(),
 						"payload": {
 							"name": order_name,
 							"items": [
@@ -740,6 +742,7 @@ class TestSyncPushPull(SFAStage3TestCase):
 		op1 = {
 			"op_uuid": uid1,
 			"type": "sales_order",
+			**sync_owner_fields(),
 			"payload": {
 				"uuid": uid1,
 				"customer": self.customer_a1,
@@ -749,6 +752,7 @@ class TestSyncPushPull(SFAStage3TestCase):
 		op2 = {
 			"op_uuid": uid2,
 			"type": "sales_order",
+			**sync_owner_fields(),
 			"payload": {
 				"uuid": uid2,
 				"customer": self.customer_a1,
@@ -758,13 +762,19 @@ class TestSyncPushPull(SFAStage3TestCase):
 		bad = {
 			"op_uuid": str(uuid.uuid4()),
 			"type": "sales_order",
+			**sync_owner_fields(),
 			"payload": {
 				"uuid": str(uuid.uuid4()),
 				"customer": self.customer_a1,
 				"items": [{"item_code": self.item_code, "qty": 0, "uom": "Nos"}],
 			},
 		}
-		unknown = {"op_uuid": str(uuid.uuid4()), "type": "unknown_op", "payload": {}}
+		unknown = {
+			"op_uuid": str(uuid.uuid4()),
+			"type": "unknown_op",
+			**sync_owner_fields(),
+			"payload": {},
+		}
 
 		res = sync_api.push(operations=[op1, bad, op2, unknown])["data"]
 		results = {row["op_uuid"]: row for row in res["results"]}
@@ -785,6 +795,7 @@ class TestSyncPushPull(SFAStage3TestCase):
 		conflict_op = {
 			"op_uuid": uid1,
 			"type": "sales_order",
+			**sync_owner_fields(),
 			"payload": {
 				"uuid": uid1,
 				"customer": self.customer_a1,
@@ -800,9 +811,37 @@ class TestSyncPushPull(SFAStage3TestCase):
 		self.assertEqual(frappe.db.count("Sales Order", {"custom_sfa_uuid": uid1}), 1)
 
 		frappe.set_user(self.user_sales2)
-		foreign = sync_api.push(operations=[op1])["data"]
+		owner_mismatch = sync_api.push(operations=[op1])["data"]
+		self.assertEqual(owner_mismatch["results"][0]["status"], "failed")
+		self.assertIn("pengguna lain", owner_mismatch["results"][0]["message"] or "")
+		foreign_op = {**op1, "owner_user": self.user_sales2}
+		foreign = sync_api.push(operations=[foreign_op])["data"]
 		self.assertEqual(foreign["results"][0]["status"], "failed")
 		self.assertIn("Sales Person", foreign["results"][0]["message"] or "")
+
+	def test_push_rejects_missing_or_foreign_owner(self):
+		frappe.set_user(self.user_sales1)
+		uid = str(uuid.uuid4())
+		base_op = {
+			"op_uuid": uid,
+			"type": "sales_order",
+			"payload": self._draft_payload(uuid=uid),
+		}
+		missing = sync_api.push(operations=[base_op])["data"]
+		self.assertEqual(missing["results"][0]["status"], "failed")
+		self.assertIn("owner_user", missing["results"][0]["message"] or "")
+		foreign = {
+			**base_op,
+			"owner_user": self.user_sales2,
+			"owner_server": "http://test.local",
+		}
+		foreign_res = sync_api.push(operations=[foreign])["data"]
+		self.assertEqual(foreign_res["results"][0]["status"], "failed")
+		self.assertIn("pengguna lain", foreign_res["results"][0]["message"] or "")
+		self.assertFalse(frappe.db.exists("Sales Order", {"custom_sfa_uuid": uid}))
+		own = {**base_op, **sync_owner_fields()}
+		own_res = sync_api.push(operations=[own])["data"]
+		self.assertEqual(own_res["results"][0]["status"], "success")
 
 	def test_push_visit_checkin_with_photo(self):
 		frappe.set_user(self.user_sales1)
@@ -810,6 +849,7 @@ class TestSyncPushPull(SFAStage3TestCase):
 		op = {
 			"op_uuid": visit_uuid,
 			"type": "visit_checkin",
+			**sync_owner_fields(),
 			"payload": {
 				"uuid": visit_uuid,
 				"customer": self.customer_a1,
@@ -832,6 +872,7 @@ class TestSyncPushPull(SFAStage3TestCase):
 		checkout_op = {
 			"op_uuid": str(uuid.uuid4()),
 			"type": "visit_checkout",
+			**sync_owner_fields(),
 			"payload": {
 				"name": visit_name,
 				"latitude": -5.14005,
@@ -857,6 +898,7 @@ class TestSyncPushPull(SFAStage3TestCase):
 		update_op = {
 			"op_uuid": str(uuid.uuid4()),
 			"type": "sales_order_update",
+			**sync_owner_fields(),
 			"payload": {
 				"name": created["name"],
 				"items": [{"item_code": self.item_code, "qty": 5, "uom": "Nos"}],

@@ -8,7 +8,7 @@ from sfa_mobile.api.v1 import billing as billing_api
 from sfa_mobile.api.v1 import dashboard as dashboard_api
 from sfa_mobile.api.v1 import supervision as supervision_api
 from sfa_mobile.api.v1 import sync as sync_api
-from sfa_mobile.tests.base import SFATestCase
+from sfa_mobile.tests.base import SFATestCase, sync_owner_fields
 from sfa_mobile.utils.supervision import get_target_amount
 
 DAYS = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"]
@@ -821,6 +821,7 @@ class SFAStage4TestCase(SFATestCase):
 		operation = {
 			"op_uuid": str(uuid.uuid4()),
 			"type": "payment_entry_draft",
+			**sync_owner_fields(self.user_sales1),
 			"payload": {
 				"uuid": payment_uuid,
 				"customer": self.customer_a1,

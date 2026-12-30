@@ -215,6 +215,8 @@ def _parse_operations(operations):
 			{
 				"op_uuid": str(operation.get("op_uuid") or operation.get("uuid") or ""),
 				"type": str(operation.get("type") or "").strip(),
+				"owner_user": str(operation.get("owner_user") or "").strip(),
+				"owner_server": str(operation.get("owner_server") or "").strip(),
 				"payload": payload if isinstance(payload, dict) else {},
 			}
 		)
@@ -252,13 +254,35 @@ def _error_message(exc):
 	return message.split("\n")[0].strip()[:500]
 
 
+def _validate_operation_owner(operation, current_user):
+	if not operation.get("owner_user") or not operation.get("owner_server"):
+		return _("Antrean harus memiliki owner_user dan owner_server.")
+	if operation["owner_user"] != current_user:
+		return _("Antrean ini milik pengguna lain dan tidak dapat dikirim oleh akun Anda.")
+	return None
+
+
 @frappe.whitelist()
 def push(operations=None, sync_uuid=None):
 	require_roles(FIELD_ROLES)
 	parsed = _parse_operations(operations)
 	results = []
 	summary = {"total": len(parsed), "success": 0, "exists": 0, "conflict": 0, "failed": 0}
+	current_user = frappe.session.user
 	for idx, operation in enumerate(parsed):
+		owner_error = _validate_operation_owner(operation, current_user)
+		if owner_error:
+			summary["failed"] += 1
+			results.append(
+				{
+					"op_uuid": operation["op_uuid"],
+					"type": operation["type"],
+					"status": "failed",
+					"data": None,
+					"message": owner_error,
+				}
+			)
+			continue
 		savepoint = f"sfa_sync_op_{idx}"
 		frappe.db.savepoint(savepoint)
 		try:
