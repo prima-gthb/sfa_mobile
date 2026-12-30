@@ -25,7 +25,8 @@ def employee_checkin_before_insert(doc, method=None):
 	if doc.log_type not in ("IN", "OUT"):
 		frappe.throw(_("log_type harus IN atau OUT."), frappe.ValidationError)
 
-	doc.time = frappe.utils.now_datetime()
+	if not doc.time:
+		doc.time = frappe.utils.now_datetime()
 	doc.custom_sfa_sales_person = get_sales_person_for_employee(employee.name)
 
 	settings = frappe.get_cached_doc("SFA Settings")

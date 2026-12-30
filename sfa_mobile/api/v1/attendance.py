@@ -4,6 +4,7 @@ from frappe.utils import cint, get_datetime, get_first_day, get_last_day, now_da
 from sfa_mobile.api.v1.common import as_bool, get_user_context, server_time
 from sfa_mobile.utils.attendance import is_clocked_in, latest_attendance
 from sfa_mobile.utils.context import require_roles
+from sfa_mobile.utils.dates import parse_client_datetime
 from sfa_mobile.utils.geo import validate_coordinates
 from sfa_mobile.utils.response import exists, success
 
@@ -22,7 +23,23 @@ def _checkin_dict(doc):
 		"custom_sfa_accuracy": doc.get("custom_sfa_accuracy"),
 		"custom_sfa_is_mock_location": doc.get("custom_sfa_is_mock_location"),
 		"custom_sfa_sales_person": doc.get("custom_sfa_sales_person"),
+		"custom_sfa_uuid": doc.get("custom_sfa_uuid"),
 	}
+
+
+def _existing_by_uuid(uuid_value, employee):
+	if not uuid_value:
+		return None
+	name = frappe.db.get_value(
+		"Employee Checkin", {"custom_sfa_uuid": str(uuid_value)}, "name"
+	)
+	if not name:
+		return None
+	doc = frappe.get_doc("Employee Checkin", name)
+	if doc.employee != employee:
+		frappe.throw("Absensi ini milik pengguna lain.", frappe.PermissionError)
+	doc.check_permission("read")
+	return exists(_checkin_dict(doc))
 
 
 @frappe.whitelist()
@@ -38,7 +55,7 @@ def status():
 			"employee": employee,
 			"time": ["between", [f"{today} 00:00:00", f"{today} 23:59:59"]],
 		},
-		fields=["name", "log_type", "time", "device_id"],
+		fields=["name", "log_type", "time", "device_id", "custom_sfa_uuid"],
 		order_by="time asc",
 	)
 	return success(
@@ -61,10 +78,14 @@ def checkin(
 	device_time=None,
 	is_mock_location=0,
 	gps_status=None,
+	uuid=None,
 ):
 	require_roles(FIELD_ROLES)
 	ctx = get_user_context(require_employee=True)
 	employee = ctx["employee"].name
+	existing = _existing_by_uuid(uuid, employee)
+	if existing:
+		return existing
 	if is_clocked_in(employee):
 		frappe.throw("Anda sudah absen masuk. Silakan absen pulang terlebih dahulu.")
 	lat, lng = validate_coordinates(latitude, longitude)
@@ -73,14 +94,16 @@ def checkin(
 			"doctype": "Employee Checkin",
 			"employee": employee,
 			"log_type": "IN",
-			"time": now_datetime(),
+			"time": parse_client_datetime(device_time) or now_datetime(),
 			"device_id": device_id,
 			"latitude": lat,
 			"longitude": lng,
 			"custom_sfa_accuracy": accuracy,
 			"custom_sfa_is_mock_location": cint(as_bool(is_mock_location)),
+			"custom_sfa_uuid": str(uuid) if uuid else None,
 		}
 	)
+	doc.flags.ignore_permlevel_for_fields = ["time"]
 	doc.insert()
 	return success(_checkin_dict(doc))
 
@@ -94,10 +117,14 @@ def checkout(
 	device_time=None,
 	is_mock_location=0,
 	gps_status=None,
+	uuid=None,
 ):
 	require_roles(FIELD_ROLES)
 	ctx = get_user_context(require_employee=True)
 	employee = ctx["employee"].name
+	existing = _existing_by_uuid(uuid, employee)
+	if existing:
+		return existing
 	if not is_clocked_in(employee):
 		frappe.throw("Anda belum absen masuk.")
 	lat, lng = validate_coordinates(latitude, longitude)
@@ -106,14 +133,16 @@ def checkout(
 			"doctype": "Employee Checkin",
 			"employee": employee,
 			"log_type": "OUT",
-			"time": now_datetime(),
+			"time": parse_client_datetime(device_time) or now_datetime(),
 			"device_id": device_id,
 			"latitude": lat,
 			"longitude": lng,
 			"custom_sfa_accuracy": accuracy,
 			"custom_sfa_is_mock_location": cint(as_bool(is_mock_location)),
+			"custom_sfa_uuid": str(uuid) if uuid else None,
 		}
 	)
+	doc.flags.ignore_permlevel_for_fields = ["time"]
 	doc.insert()
 	return success(_checkin_dict(doc))
 
@@ -136,6 +165,7 @@ def history(limit=30):
 			"longitude",
 			"custom_sfa_accuracy",
 			"custom_sfa_is_mock_location",
+			"custom_sfa_uuid",
 		],
 		order_by="time desc",
 		limit=limit,

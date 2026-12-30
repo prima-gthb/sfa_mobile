@@ -328,6 +328,10 @@ def _validate_store_visit(store_visit, customer, ctx):
 	if not store_visit:
 		return None
 	if not frappe.db.exists("Store Visit", store_visit):
+		resolved = frappe.db.get_value("Store Visit", {"uuid": str(store_visit)}, "name")
+		if resolved:
+			store_visit = resolved
+	if not frappe.db.exists("Store Visit", store_visit):
 		frappe.throw(_("Store Visit tidak ditemukan."), frappe.DoesNotExistError)
 	visit = frappe.get_doc("Store Visit", store_visit)
 	if visit.sales_person != ctx["sales_person"]:

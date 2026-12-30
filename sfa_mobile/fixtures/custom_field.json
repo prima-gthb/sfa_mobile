@@ -373,5 +373,17 @@
   "options": "Canvass Session",
   "no_copy": 1,
   "read_only": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Employee Checkin-custom_sfa_uuid",
+  "dt": "Employee Checkin",
+  "fieldname": "custom_sfa_uuid",
+  "label": "SFA UUID",
+  "fieldtype": "Data",
+  "insert_after": "custom_sfa_is_mock_location",
+  "module": "SFA Mobile",
+  "read_only": 1,
+  "no_copy": 1
  }
 ]

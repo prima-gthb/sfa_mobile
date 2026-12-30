@@ -4,6 +4,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, now_datetime, strip_html
 
+from sfa_mobile.api.v1 import attendance as attendance_api
 from sfa_mobile.api.v1 import billing as billing_api
 from sfa_mobile.api.v1 import canvass as canvass_api
 from sfa_mobile.api.v1 import order as order_api
@@ -234,6 +235,10 @@ def _run_operation(operation):
 		return visit_api.checkin(**payload)
 	if op_type in ("visit_checkout", "visit.checkout"):
 		return visit_api.checkout(**payload)
+	if op_type in ("attendance_checkin", "attendance.checkin"):
+		return attendance_api.checkin(**payload)
+	if op_type in ("attendance_checkout", "attendance.checkout"):
+		return attendance_api.checkout(**payload)
 	if op_type in ("geo_tag", "outlet_geo_tag"):
 		return outlet_api.create_geo_tag(**payload)
 	if op_type in ("outlet_request", "noo"):

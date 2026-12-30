@@ -487,6 +487,17 @@ class TestOrderApi(SFAStage3TestCase):
 		self.assertEqual(created["status"], "success")
 		self.assertEqual(created["data"]["order"]["custom_sfa_store_visit"], visit["name"])
 
+		from_uuid = order_api.create_draft(
+			uuid=str(uuid.uuid4()),
+			customer=self.customer_a1,
+			items=[{"item_code": self.item_code, "qty": 1, "uom": "Nos"}],
+			store_visit=visit["uuid"],
+		)
+		self.assertEqual(from_uuid["status"], "success")
+		self.assertEqual(
+			from_uuid["data"]["order"]["custom_sfa_store_visit"], visit["name"]
+		)
+
 		with self.assertRaises(frappe.ValidationError):
 			order_api.create_draft(
 				uuid=str(uuid.uuid4()),

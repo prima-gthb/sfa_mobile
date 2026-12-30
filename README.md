@@ -273,3 +273,42 @@ Catatan staging:
   `test_billing_supervision` diperbarui dengan metadata pemilik.
 - Validasi: modul `test_stock_order_sync` (16), `test_canvass` (7), `test_billing_supervision` (11)
   lulus pada site dev `site1.localhost` (34 test).
+
+## Tahap 3 (selesai) — dukungan mode offline
+
+Custom Field fixture baru (module `SFA Mobile`):
+- `Employee Checkin.custom_sfa_uuid` (Data, read-only, no copy) — UUID operasi absensi offline.
+  Alasan custom field diperlukan: `Employee Checkin` standar HRMS tidak memiliki kunci idempotensi
+  UUID; kombinasi `employee + time + log_type` (validasi duplikat HRMS) bisa berubah bila retry
+  offline sedikit berbeda atau jam perangkat terkoreksi, dan tidak dapat membedakan operasi retry
+  dari absensi baru. Field UUID adalah pilihan konfigurasi minimal (custom field fixture) sebelum
+  membuat DocType baru; tidak ada DocType baru pada tahap ini.
+
+Perubahan API/hook:
+- `attendance.checkin` / `attendance.checkout`: menerima parameter `uuid` dan memakai `device_time`
+  perangkat (`parse_client_datetime(device_time)`) sebagai waktu absensi; server memeriksa
+  `custom_sfa_uuid` lebih dulu sehingga retry mengembalikan `exists` tanpa membuat log ganda, dan
+  menolak UUID milik employee lain. `doc.flags.ignore_permlevel_for_fields = ["time"]` dipakai agar
+  field `time` (permlevel 1 HRMS) tidak di-reset ke `Now` untuk user SFA; nilai waktu tetap dihitung
+  server dari `device_time` yang dikirim endpoint. `status`, `history`, dan respons checkin/checkout
+  menyertakan `custom_sfa_uuid`.
+- `events.employee_checkin_before_insert`: tidak lagi menimpa `doc.time` bila sudah diisi server
+  dari `device_time`.
+- `sync.push`: menerima tipe operasi `attendance_checkin` dan `attendance_checkout` (memanggil
+  endpoint absensi yang sama, validasi pemilik `owner_user`/`owner_server` tetap berlaku).
+- `order._validate_store_visit`, `billing._validate_store_visit`, dan `canvass.invoice` menerima
+  referensi `store_visit` berupa nama `Store Visit` atau UUID kunjungan (fallback lookup UUID),
+  melengkapi pemetaan lokal → server di klien. Harga, stok, promo, dan limit tetap dihitung server.
+
+Test backend baru/diperbarui:
+- `test_attendance_location_sync.py`: `test_attendance_offline_uuid_device_time_and_idempotency`
+  (waktu perangkat tersimpan, retry UUID `exists`, UUID milik user lain ditolak, tepat satu log per
+  UUID) dan `test_push_attendance_operations_with_device_time` (`sync.push` dua operasi absensi +
+  replay `exists`).
+- `test_stock_order_sync.py`: order dengan `store_visit` UUID kunjungan dipetakan ke nama `Store
+  Visit` server.
+
+Validasi Tahap 3: seluruh **65 test backend `sfa_mobile` lulus** (modul attendance/location/sync,
+billing/supervision, canvass, oauth setup, outlet, permissions, route, stock/order/sync, visit);
+`bench migrate` pada site dev berhasil membuat `Employee Checkin.custom_sfa_uuid`. Core `frappe`,
+`erpnext`, dan `hrms` tidak diubah.
