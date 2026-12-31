@@ -837,12 +837,14 @@ class TestSyncPushPull(SFAStage3TestCase):
 			pull = sync_api.pull()["data"]
 			row = next(row for row in pull["items"] if row["name"] == self.item_code)
 			self.assertEqual(row["disabled"], 1)
+			self.assertIn(self.item_code, pull["inactive_item_codes"])
 
 			incremental = sync_api.pull(since=add_days(nowdate(), -1))["data"]
 			row_inc = next(
 				row for row in incremental["items"] if row["name"] == self.item_code
 			)
 			self.assertEqual(row_inc["disabled"], 1)
+			self.assertIn(self.item_code, incremental["inactive_item_codes"])
 		finally:
 			frappe.set_user("Administrator")
 			item.reload()

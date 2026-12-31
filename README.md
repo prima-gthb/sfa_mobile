@@ -363,3 +363,38 @@ Test backend baru (`sfa_mobile/tests/test_stock_order_sync.py`, total 19 test di
 
 Validasi Tahap 4: seluruh **68 test backend `sfa_mobile` lulus** (9 modul); `bench migrate` site
 dev membuat Workflow + custom field; core `frappe`/`erpnext`/`hrms` tetap bersih.
+
+## Tahap 5 (selesai) — riwayat outlet dan pembersihan produk nonaktif
+
+Tidak ada DocType, custom field, atau konfigurasi baru; promo dan target tetap memakai fitur
+standar ERPNext yang sudah terpasang.
+
+- `outlet.history(customer, limit=25)` — riwayat per outlet dari **Sales Order** dan **Sales
+  Invoice** non-cancelled (`docstatus < 2`), urut terbaru, dengan scope:
+  - Sales User/Canvasser: customer harus dalam Territory User Permission (`check_customer_scope`),
+    order difilter `custom_sfa_sales_person` milik sales tersebut; invoice difilter sales person
+    yang sama, ditambah invoice tanpa `custom_sfa_sales_person` bila outlet milik sales tersebut
+    (atribusi fallback sama dengan laporan supervisi).
+  - Sales Manager: customer harus dapat dibaca (User Permission Sales Person) dan order/invoice
+    dibatasi Sales Person dalam timnya.
+  - Administrator: semua data outlet. Kolom `workflow_state`/custom field difilter dengan
+    `existing_fields` agar aman pada site tanpa field workflow.
+- `sync.pull` menambahkan field `inactive_item_codes` berisi kode Item yang `disabled = 1` atau
+  `is_sales_item = 0` agar klien dapat menghapus item tersebut dari cache katalog dan cache
+  penawaran; `items` tetap menyertakan item penjualan dengan flag `disabled` untuk pemberitahuan
+  deaktivasi.
+- Cek stok (`stock.search_items`/`stock.item_detail`) tetap memakai filter standar
+  `is_sales_item = 1` + `disabled = 0` secara default (`active_only=1`); pengujian promo Pricing
+  Rule dan target Sales Person sudah ada di test suite (`test_promo_and_uom_conversion`,
+  `test_pull_includes_stock_promo_and_orders`, `test_supervision_summary_metrics`).
+- Retur salesman (`Sales Invoice is_return`, draft) belum diimplementasikan sesuai instruksi.
+
+Test backend baru/diperbarui:
+- `test_billing_supervision.py::test_outlet_history_orders_and_invoices` — order & faktur outlet
+  terlihat untuk sales pemilik, ditolak untuk sales lain, terlihat Sales Manager sesuai tim.
+- `test_stock_order_sync.py::test_pull_includes_disabled_items_including_incremental` —
+  memastikan `inactive_item_codes` memuat item yang dinonaktifkan pada pull penuh maupun
+  incremental.
+
+Validasi Tahap 5: **69 test backend `sfa_mobile` lulus** (9 modul); core `frappe`/`erpnext`/`hrms`
+tetap bersih.

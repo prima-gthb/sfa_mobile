@@ -6,6 +6,7 @@ from frappe.utils import add_days, flt, get_datetime, getdate, now_datetime, now
 
 from sfa_mobile.api.v1 import billing as billing_api
 from sfa_mobile.api.v1 import dashboard as dashboard_api
+from sfa_mobile.api.v1 import outlet as outlet_api
 from sfa_mobile.api.v1 import supervision as supervision_api
 from sfa_mobile.api.v1 import sync as sync_api
 from sfa_mobile.tests.base import SFATestCase, sync_owner_fields
@@ -659,6 +660,33 @@ class SFAStage4TestCase(SFATestCase):
 		return round(
 			sum(row["grand_total"] for row in self.invoices if row["sales_person"] == self.sp_sales1), 2
 		)
+
+	def test_outlet_history_orders_and_invoices(self):
+		frappe.set_user(self.user_sales1)
+		res = outlet_api.history(self.customer_a1, limit=50)["data"]
+		order_names = {row["name"] for row in res["orders"]}
+		self.assertIn(self.sales_order, order_names)
+		invoice_names = {row["name"] for row in res["invoices"]}
+		for name in (self.inv_overdue, self.inv_pay, self.inv_sync):
+			self.assertIn(name, invoice_names)
+		self.assertNotIn(self.inv_sales2, invoice_names)
+		self.assertNotIn(self.inv_b, invoice_names)
+		overdue_row = next(row for row in res["invoices"] if row["name"] == self.inv_overdue)
+		self.assertAlmostEqual(overdue_row["outstanding_amount"], flt(
+			frappe.db.get_value("Sales Invoice", self.inv_overdue, "outstanding_amount")
+		))
+
+		frappe.set_user(self.user_sales2)
+		with self.assertRaises(frappe.PermissionError):
+			outlet_api.history(self.customer_a1, limit=50)
+
+		frappe.set_user(self.user_manager_a)
+		team = outlet_api.history(self.customer_a1, limit=50)["data"]
+		self.assertIn(self.inv_overdue, {row["name"] for row in team["invoices"]})
+
+		frappe.set_user(self.user_sales1)
+		with self.assertRaises(frappe.PermissionError):
+			outlet_api.history(self.customer_b1)
 
 	def test_billing_outstanding_scope_and_overdue(self):
 		frappe.set_user(self.user_sales1)

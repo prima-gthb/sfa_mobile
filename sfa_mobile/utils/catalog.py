@@ -491,6 +491,17 @@ def get_stock_warning_rows(rows, warehouses, customer, company, total_amount=0):
 	return warnings, credit
 
 
+def get_inactive_item_codes(limit=5000):
+	"""Item codes that must be removed from mobile caches (disabled or not saleable)."""
+	rows = frappe.get_all(
+		"Item",
+		or_filters=[["disabled", "=", 1], ["is_sales_item", "=", 0]],
+		pluck="name",
+		limit=limit,
+	)
+	return list(rows)
+
+
 def get_item_list_for_sync(limit=1000):
 	# Include disabled items so mobile caches receive deactivations, including incremental pulls.
 	items = frappe.get_all(

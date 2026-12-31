@@ -5,6 +5,7 @@ from sfa_mobile.api.v1.common import as_bool, get_user_context, server_time
 from sfa_mobile.utils.context import (
 	assert_sales_person_allowed,
 	check_customer_scope,
+	existing_fields,
 	require_roles,
 	require_user_permissions,
 )
@@ -72,6 +73,44 @@ REQUEST_FIELDS = [
 	"contact",
 	"creation",
 ]
+
+HISTORY_ORDER_FIELDS = [
+	"name",
+	"customer",
+	"customer_name",
+	"transaction_date",
+	"delivery_date",
+	"status",
+	"workflow_state",
+	"docstatus",
+	"currency",
+	"grand_total",
+	"rounded_total",
+	"custom_sfa_sales_person",
+	"custom_sfa_store_visit",
+	"creation",
+]
+
+HISTORY_INVOICE_FIELDS = [
+	"name",
+	"customer",
+	"customer_name",
+	"posting_date",
+	"due_date",
+	"status",
+	"docstatus",
+	"currency",
+	"grand_total",
+	"rounded_total",
+	"outstanding_amount",
+	"paid_amount",
+	"is_return",
+	"return_against",
+	"custom_sfa_sales_person",
+	"custom_sfa_store_visit",
+	"creation",
+]
+
 
 GEO_TAG_FIELDS = [
 	"name",
@@ -195,6 +234,80 @@ def outlet_detail(customer):
 			"email_id": contact.email_id,
 		}
 	return success(data)
+
+
+@frappe.whitelist()
+def history(customer, limit=25):
+	require_roles(LIST_ROLES)
+	limit = min(max(cint(limit) or 25, 1), 100)
+	if not customer or not frappe.db.exists("Customer", customer):
+		frappe.throw("Customer tidak ditemukan.", frappe.DoesNotExistError)
+	roles = set(frappe.get_roles())
+	if frappe.session.user == "Administrator":
+		customer_doc = frappe.get_doc("Customer", customer)
+		scope = None
+	elif roles & set(FIELD_ROLES):
+		customer_doc = check_customer_scope(customer)
+		ctx = get_user_context(require_employee=True, require_sales_person=True)
+		scope = [ctx["sales_person"]]
+	elif roles & {"Sales Manager"}:
+		customer_doc = frappe.get_doc("Customer", customer)
+		customer_doc.check_permission("read")
+		scope = require_user_permissions("Sales Person")
+	else:
+		frappe.throw("Anda tidak memiliki izin melihat riwayat outlet.", frappe.PermissionError)
+
+	order_filters = {"customer": customer, "docstatus": ["<", 2]}
+	invoice_filters = {"customer": customer, "docstatus": ["<", 2]}
+	if scope:
+		order_filters["custom_sfa_sales_person"] = ["in", scope]
+		invoice_filters["custom_sfa_sales_person"] = ["in", scope]
+
+	orders = frappe.get_list(
+		"Sales Order",
+		filters=order_filters,
+		fields=existing_fields("Sales Order", HISTORY_ORDER_FIELDS),
+		order_by="transaction_date desc, creation desc",
+		limit_page_length=limit,
+	)
+
+	invoices = frappe.get_list(
+		"Sales Invoice",
+		filters=invoice_filters,
+		fields=existing_fields("Sales Invoice", HISTORY_INVOICE_FIELDS),
+		order_by="posting_date desc, creation desc",
+		limit_page_length=limit,
+	)
+	customer_owner = customer_doc.get("custom_sfa_sales_person")
+	if not scope or (customer_owner and customer_owner in scope):
+		fallback_filters = {
+			"customer": customer,
+			"docstatus": ["<", 2],
+			"custom_sfa_sales_person": ["is", "not set"],
+		}
+		fallback_invoices = frappe.get_list(
+			"Sales Invoice",
+			filters=fallback_filters,
+			fields=existing_fields("Sales Invoice", HISTORY_INVOICE_FIELDS),
+			order_by="posting_date desc, creation desc",
+			limit_page_length=limit,
+		)
+		seen = {row["name"] for row in invoices}
+		invoices = invoices + [row for row in fallback_invoices if row["name"] not in seen]
+		invoices.sort(
+			key=lambda row: (str(row.get("posting_date") or ""), str(row.get("creation") or "")),
+			reverse=True,
+		)
+		invoices = invoices[:limit]
+
+	return success(
+		{
+			"customer": customer,
+			"orders": orders,
+			"invoices": invoices,
+			"counts": {"orders": len(orders), "invoices": len(invoices)},
+		}
+	)
 
 
 @frappe.whitelist()

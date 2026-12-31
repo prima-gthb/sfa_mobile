@@ -14,6 +14,7 @@ from sfa_mobile.api.v1.common import get_user_context, safe_settings, server_tim
 from sfa_mobile.utils.catalog import (
 	PRICING_RULE_FIELDS,
 	get_allowed_warehouses,
+	get_inactive_item_codes,
 	get_item_list_for_sync,
 )
 from sfa_mobile.utils.context import require_roles, require_user_permissions
@@ -130,6 +131,7 @@ def pull(since=None):
 	)
 
 	items = get_item_list_for_sync(limit=1000)
+	inactive_item_codes = get_inactive_item_codes(limit=5000)
 	warehouses = get_allowed_warehouses(require=False, ctx=ctx)
 	stock_snapshot = _stock_snapshot([row.name for row in items], warehouses)
 	pricing_rules = frappe.get_all(
@@ -156,6 +158,7 @@ def pull(since=None):
 			"employee": ctx["employee"],
 			"customers": customers,
 			"items": items,
+			"inactive_item_codes": inactive_item_codes,
 			"territories": territory_rows,
 			"customer_groups": frappe.get_all(
 				"Customer Group",
