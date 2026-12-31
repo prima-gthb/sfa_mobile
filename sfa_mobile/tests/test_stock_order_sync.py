@@ -2,7 +2,7 @@ import uuid
 from zoneinfo import ZoneInfo
 
 import frappe
-from frappe.utils import add_days, flt, get_datetime, get_system_timezone, nowdate
+from frappe.utils import add_days, flt, get_datetime, get_system_timezone, getdate, nowdate
 
 from sfa_mobile.api.v1 import order as order_api
 from sfa_mobile.api.v1 import outlet as outlet_api
@@ -665,6 +665,12 @@ class TestOrderApi(SFAStage3TestCase):
 		detail = order_api.detail(name)["data"]
 		self.assertEqual(detail["order"]["name"], name)
 
+		frappe.set_user(self.user_sales1)
+		submitted_attempt = order_api.workflow_action(name=name, action="Ajukan")
+		self.assertEqual(submitted_attempt["status"], "success")
+		self.assertEqual(submitted_attempt["data"]["order"]["workflow_state"], "Menunggu Persetujuan")
+
+		frappe.set_user(self.user_manager_a)
 		submitted = order_api.submit(name)
 		self.assertEqual(submitted["status"], "success")
 		self.assertEqual(submitted["data"]["order"]["docstatus"], 1)
@@ -691,6 +697,103 @@ class TestOrderApi(SFAStage3TestCase):
 		with self.assertRaises(frappe.PermissionError):
 			order_api.close(name)
 
+
+	def test_workflow_edit_comment_and_reject_flow(self):
+		frappe.set_user(self.user_sales1)
+		created = order_api.create_draft(
+			**self._draft_payload(
+				delivery_date=getdate(add_days(nowdate(), 5)).isoformat(),
+				comment="Catatan awal salesman",
+			)
+		)
+		self.assertEqual(created["status"], "success")
+		name = created["data"]["order"]["name"]
+		self.assertEqual(created["data"]["order"]["workflow_state"], "Draf")
+		self.assertTrue(created["data"]["editable"])
+		self.assertIn("Ajukan", {row["action"] for row in created["data"]["actions"]})
+		self.assertEqual(
+			created["data"]["comments"][-1]["content"], "Catatan awal salesman"
+		)
+
+		updated = order_api.update_draft(
+			name=name,
+			items=[{"item_code": self.item_code, "qty": 3, "uom": "Nos"}],
+			delivery_date=getdate(add_days(nowdate(), 7)).isoformat(),
+			comment="Ubah jumlah dan tanggal kirim",
+		)
+		self.assertEqual(updated["status"], "success")
+		self.assertEqual(
+			getdate(updated["data"]["order"]["delivery_date"]), getdate(add_days(nowdate(), 7))
+		)
+		self.assertAlmostEqual(updated["data"]["order"]["grand_total"], 30000.0)
+		contents = [row["content"] for row in updated["data"]["comments"]]
+		self.assertIn("Ubah jumlah dan tanggal kirim", contents)
+
+		ajukan = order_api.workflow_action(name=name, action="Ajukan")
+		self.assertEqual(ajukan["data"]["order"]["workflow_state"], "Menunggu Persetujuan")
+		self.assertFalse(ajukan["data"]["editable"])
+		with self.assertRaises(frappe.ValidationError):
+			order_api.update_draft(
+				name=name,
+				items=[{"item_code": self.item_code, "qty": 1, "uom": "Nos"}],
+			)
+		with self.assertRaises(frappe.ValidationError):
+			order_api.workflow_action(name=name, action="Setujui")
+
+		frappe.set_user(self.user_manager_a)
+		rejected = order_api.workflow_action(name=name, action="Tolak")
+		self.assertEqual(rejected["data"]["order"]["workflow_state"], "Ditolak")
+		self.assertTrue(rejected["data"]["editable"])
+
+		frappe.set_user(self.user_sales1)
+		repaired = order_api.workflow_action(name=name, action="Perbaiki")
+		self.assertEqual(repaired["data"]["order"]["workflow_state"], "Draf")
+		fixed = order_api.update_draft(
+			name=name,
+			items=[{"item_code": self.item_code, "qty": 2, "uom": "Nos"}],
+			comment="Perbaikan setelah ditolak",
+		)
+		self.assertEqual(fixed["status"], "success")
+
+	def test_print_pdf_and_scope(self):
+		frappe.set_user(self.user_sales1)
+		created = order_api.create_draft(**self._draft_payload())
+		name = created["data"]["order"]["name"]
+		result = order_api.print_pdf(name)
+		self.assertEqual(result["status"], "success")
+		file_url = result["data"]["file_url"]
+		self.assertTrue(file_url.endswith(".pdf"))
+		file_name = frappe.db.get_value("File", {"file_url": file_url}, "name")
+		content = frappe.get_doc("File", file_name).get_content()
+		if isinstance(content, str):
+			content = content.encode("latin-1")
+		self.assertTrue(content.startswith(b"%PDF"))
+
+		frappe.set_user(self.user_sales2)
+		with self.assertRaises(frappe.PermissionError):
+			order_api.print_pdf(name)
+
+	def test_visit_checkout_fills_sales_order_automatically(self):
+		frappe.set_user(self.user_sales1)
+		visit = visit_api.checkin(
+			uuid=str(uuid.uuid4()),
+			customer=self.customer_a1,
+			latitude=-5.14005,
+			longitude=119.43005,
+			photo="/private/files/selfie.jpg",
+		)["data"]
+		order = order_api.create_draft(
+			**self._draft_payload(store_visit=visit["name"])
+		)["data"]["order"]
+		checked_out = visit_api.checkout(
+			name=visit["name"],
+			latitude=-5.14005,
+			longitude=119.43005,
+			photo="/private/files/checkout.jpg",
+			has_order=0,
+		)["data"]
+		self.assertEqual(checked_out["sales_order"], order["name"])
+		self.assertEqual(checked_out["has_order"], 1)
 
 class TestSyncPushPull(SFAStage3TestCase):
 	def test_pull_includes_stock_promo_and_orders(self):

@@ -312,3 +312,54 @@ Validasi Tahap 3: seluruh **65 test backend `sfa_mobile` lulus** (modul attendan
 billing/supervision, canvass, oauth setup, outlet, permissions, route, stock/order/sync, visit);
 `bench migrate` pada site dev berhasil membuat `Employee Checkin.custom_sfa_uuid`. Core `frappe`,
 `erpnext`, dan `hrms` tidak diubah.
+
+## Tahap 4 (selesai) — Sales Order: edit draft, workflow, catatan, PDF, check-out otomatis
+
+Konfigurasi & custom baru (disiapkan via `setup.py` pada `bench migrate`, bukan source core):
+- **Workflow** `SFA Sales Order Approval` untuk DocType `Sales Order` (`is_active=1`,
+  `workflow_state_field=workflow_state`, tanpa email alert):
+  - State: `Draf` (docstatus 0, allow_edit Sales User), `Menunggu Persetujuan` (docstatus 0,
+    allow_edit Sales Manager), `Disetujui` (docstatus 1, allow_edit Sales Manager), `Ditolak`
+    (docstatus 0, allow_edit Sales User).
+  - Transisi: `Ajukan` Draf → Menunggu Persetujuan (Sales User & Canvasser,
+    `allow_self_approval=1` agar pembuat dapat mengajukan), `Setujui`/`Tolak` Menunggu
+    Persetujuan → Disetujui/Ditolak (Sales Manager, tanpa self approval), `Perbaiki` Ditolak →
+    Draf (Sales User & Canvasser).
+  - State/action master (`Workflow State`, `Workflow Action Master`) dibuat bila belum ada.
+- **Custom Field** `Sales Order.workflow_state` — dibuat otomatis oleh mekanisme standar Frappe
+  Workflow (hidden, allow_on_submit, `no_copy` dari Workflow). Alasan: Frappe Workflow
+  membutuhkan field state pada DocType; ERPNext tidak menyediakan field ini tanpa Workflow.
+  Tidak ada DocType atau custom field tambahan lain; catatan memakai **Comment** standar dan PDF
+  memakai Print Format standar.
+
+Perubahan API/hook:
+- `order.create_draft`/`order.update_draft` menerima `comment` (disimpan sebagai Comment standar
+  `reference_doctype="Sales Order"`), `update_draft` membandingkan `modified` dengan `get_datetime`
+  agar format timestamp klien stabil. `update_draft` hanya mengizinkan status workflow `Draf`/
+  `Ditolak` dan docstatus 0; `Menunggu Persetujuan`/`Disetujui` ditolak.
+- `order.workflow_action(name, action)` menerapkan transisi Frappe Workflow berdasarkan peran
+  user yang login dan scope Sales Person/User Permission; mengembalikan data order + `comments`
+  + `actions` + `editable`. `order.detail` juga mengembalikan `comments`, `actions`, `editable`.
+- `order.submit(name)` (Sales Manager) kini menyetujui lewat transisi workflow `Setujui`
+  (menolak bila order belum diajukan); jika tidak ada Workflow aktif tetap memakai submit standar.
+- `order.print_pdf(name, print_format=None)` merender Print Format standar Sales Order via
+  `frappe.get_print(as_pdf=True)` memakai izin baca + izin print, menyimpan file PDF privat
+  (File) dan mengembalikan `file_url`, `file_name`, `print_format`; scope Sales Person/User
+  Permission tetap berlaku.
+- `visit.checkout` mengisi `sales_order` dan `has_order=1` secara otomatis dari Sales Order yang
+  tertaut kunjungan (`custom_sfa_store_visit`) bila `sales_order` tidak dikirim, dengan validasi
+  kepemilikan Sales Person dan customer; parameter `sales_order` yang dikirim juga divalidasi.
+- `sync.push` tetap memakai endpoint order yang sama sehingga operasi `sales_order`/`sales_order_update`
+  offline ikut membawa `delivery_date` dan `comment`.
+
+Test backend baru (`sfa_mobile/tests/test_stock_order_sync.py`, total 19 test di modul):
+- `test_workflow_edit_comment_and_reject_flow` — buat draft + komentar, edit delivery_date/items
+  + komentar, Ajukan, tolak edit/approve oleh salesman, Tolak oleh manager, Perbaiki, edit ulang.
+- `test_print_pdf_and_scope` — PDF standar dihasilkan (bytes diawali `%PDF`) dan sales lain
+  ditolak.
+- `test_visit_checkout_fills_sales_order_automatically` — check-out menautkan Sales Order
+  kunjungan dan mengisi `has_order=1`.
+- `test_scope_submit_close_flow` diperbarui mengikuti alur Ajukan lalu submit oleh Sales Manager.
+
+Validasi Tahap 4: seluruh **68 test backend `sfa_mobile` lulus** (9 modul); `bench migrate` site
+dev membuat Workflow + custom field; core `frappe`/`erpnext`/`hrms` tetap bersih.

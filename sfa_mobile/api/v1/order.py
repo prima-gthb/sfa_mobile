@@ -2,7 +2,10 @@ import json
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, cint, flt, getdate, now_datetime, nowdate
+from frappe.model.workflow import apply_workflow as apply_workflow_transition
+from frappe.model.workflow import get_transitions, get_workflow_name
+from frappe.utils import add_days, cint, flt, get_datetime, getdate, now_datetime, nowdate
+from frappe.utils.file_manager import save_file
 
 from sfa_mobile.api.v1.common import get_user_context
 from sfa_mobile.utils.catalog import (
@@ -109,6 +112,80 @@ def _order_data(doc):
 	data["is_submitted"] = doc.docstatus == 1
 	data["is_closed"] = doc.status == "Closed"
 	return data
+
+
+def _order_editable(doc):
+	if doc.docstatus != 0:
+		return False
+	state = doc.get("workflow_state") if doc.meta.has_field("workflow_state") else None
+	return state in (None, "", "Draf", "Ditolak")
+
+
+def _workflow_actions(doc):
+	if not doc.meta.has_field("workflow_state"):
+		return []
+	try:
+		if not get_workflow_name(doc.doctype):
+			return []
+		rows = get_transitions(doc)
+	except Exception:
+		return []
+	return [
+		{
+			"action": row.get("action"),
+			"next_state": row.get("next_state"),
+			"allowed": row.get("allowed"),
+		}
+		for row in rows
+	]
+
+
+def _order_comments(name):
+	return frappe.get_all(
+		"Comment",
+		filters={
+			"reference_doctype": "Sales Order",
+			"reference_name": name,
+			"comment_type": "Comment",
+		},
+		fields=["name", "content", "comment_email", "comment_by", "creation", "owner"],
+		order_by="creation asc",
+		limit=50,
+	)
+
+
+def _add_order_comment(doc, comment):
+	if comment is None:
+		return
+	text = str(comment).strip()
+	if not text:
+		return
+	if len(text) > 2000:
+		frappe.throw(_("Catatan maksimal 2000 karakter."), frappe.ValidationError)
+	doc.add_comment("Comment", text)
+
+
+def _order_payload(doc):
+	warnings, credit = _order_warnings(doc)
+	return {
+		"order": _order_data(doc),
+		"warnings": warnings,
+		"credit": credit,
+		"comments": _order_comments(doc.name),
+		"actions": _workflow_actions(doc),
+		"editable": _order_editable(doc),
+	}
+
+
+def _check_order_scope(doc):
+	roles = set(frappe.get_roles())
+	if roles & set(FIELD_ROLES):
+		ctx = get_user_context(require_employee=True, require_sales_person=True)
+		if doc.custom_sfa_sales_person != ctx["sales_person"]:
+			frappe.throw(_("Order ini milik Sales Person lain."), frappe.PermissionError)
+	else:
+		if frappe.session.user != "Administrator":
+			assert_sales_person_allowed(doc.custom_sfa_sales_person)
 
 
 def _parse_items(items):
@@ -397,6 +474,7 @@ def create_draft(
 	transaction_date=None,
 	delivery_date=None,
 	client_created_at=None,
+	comment=None,
 ):
 	require_roles(FIELD_ROLES)
 	ctx = get_user_context(require_employee=True, require_sales_person=True)
@@ -490,6 +568,7 @@ def create_draft(
 			payload["payment_terms_template"] = payment_terms
 		doc = frappe.get_doc(payload)
 		doc.insert()
+		_add_order_comment(doc, comment)
 	except frappe.DuplicateEntryError:
 		existing = _find_by_uuid(uuid)
 		if existing:
@@ -500,19 +579,13 @@ def create_draft(
 			)
 		raise
 
-	warnings, credit = _order_warnings(doc)
-	return success(
-		{
-			"order": _order_data(doc),
-			"warnings": warnings,
-			"credit": credit,
-			"conflict": False,
-		}
-	)
+	response = _order_payload(doc)
+	response["conflict"] = False
+	return success(response)
 
 
 @frappe.whitelist()
-def update_draft(name=None, uuid=None, items=None, warehouse=None, delivery_date=None, modified=None):
+def update_draft(name=None, uuid=None, items=None, warehouse=None, delivery_date=None, modified=None, comment=None):
 	require_roles(FIELD_ROLES)
 	ctx = get_user_context(require_employee=True, require_sales_person=True)
 	if not name and uuid:
@@ -527,13 +600,13 @@ def update_draft(name=None, uuid=None, items=None, warehouse=None, delivery_date
 		frappe.throw(
 			_("Hanya Sales Order berstatus Draft yang dapat diubah."), frappe.ValidationError
 		)
-	workflow_state = doc.get("workflow_state")
-	if workflow_state and workflow_state != "Draf":
+	workflow_state = doc.get("workflow_state") if doc.meta.has_field("workflow_state") else None
+	if workflow_state and workflow_state not in ("Draf", "Ditolak"):
 		frappe.throw(
 			_("Sales Order sedang menunggu verifikasi dan tidak dapat diubah."),
 			frappe.ValidationError,
 		)
-	if modified and str(modified) != str(doc.modified):
+	if modified and get_datetime(modified) != get_datetime(doc.modified):
 		warnings, credit = _order_warnings(doc)
 		return conflict(
 			{
@@ -605,15 +678,10 @@ def update_draft(name=None, uuid=None, items=None, warehouse=None, delivery_date
 				row.delivery_date = new_delivery
 			doc.save()
 
-	warnings, credit = _order_warnings(doc)
-	return success(
-		{
-			"order": _order_data(doc),
-			"warnings": warnings,
-			"credit": credit,
-			"conflict": False,
-		}
-	)
+	_add_order_comment(doc, comment)
+	response = _order_payload(doc)
+	response["conflict"] = False
+	return success(response)
 
 
 @frappe.whitelist()
@@ -656,8 +724,30 @@ def detail(name):
 	else:
 		if frappe.session.user != "Administrator":
 			assert_sales_person_allowed(doc.custom_sfa_sales_person)
-	warnings, credit = _order_warnings(doc)
-	return success({"order": _order_data(doc), "warnings": warnings, "credit": credit})
+	return success(_order_payload(doc))
+
+
+@frappe.whitelist()
+def workflow_action(name, action):
+	require_roles(("Sales User", "Canvasser", "Sales Manager"))
+	if not name or not frappe.db.exists("Sales Order", name):
+		frappe.throw(_("Sales Order tidak ditemukan."), frappe.DoesNotExistError)
+	if not action:
+		frappe.throw(_("Aksi workflow wajib diisi."), frappe.ValidationError)
+	doc = frappe.get_doc("Sales Order", name)
+	doc.check_permission("read")
+	_check_order_scope(doc)
+	transitions = get_transitions(doc)
+	if not any(row.get("action") == action for row in transitions):
+		frappe.throw(
+			_("Aksi workflow {0} tidak diizinkan untuk Anda pada status {1}.").format(
+				action, doc.get("workflow_state") or "-"
+			),
+			frappe.ValidationError,
+		)
+	updated = apply_workflow_transition(doc, action)
+	updated.reload()
+	return success(_order_payload(updated))
 
 
 @frappe.whitelist()
@@ -670,13 +760,24 @@ def submit(name):
 	if frappe.session.user != "Administrator":
 		assert_sales_person_allowed(doc.custom_sfa_sales_person)
 	if doc.docstatus == 1:
-		warnings, credit = _order_warnings(doc)
-		return exists({"order": _order_data(doc), "warnings": warnings, "credit": credit})
+		return exists(_order_payload(doc))
 	if doc.docstatus == 2:
 		frappe.throw(_("Sales Order yang dibatalkan tidak dapat di-submit."), frappe.ValidationError)
+	if get_workflow_name(doc.doctype):
+		transitions = get_transitions(doc)
+		approve = next(
+			(row for row in transitions if row.get("action") == "Setujui"), None
+		)
+		if not approve:
+			frappe.throw(
+				_("Sales Order harus diajukan terlebih dahulu sebelum dapat disetujui."),
+				frappe.ValidationError,
+			)
+		updated = apply_workflow_transition(doc, "Setujui")
+		updated.reload()
+		return success(_order_payload(updated))
 	doc.submit()
-	warnings, credit = _order_warnings(doc)
-	return success({"order": _order_data(doc), "warnings": warnings, "credit": credit})
+	return success(_order_payload(doc))
 
 
 @frappe.whitelist()
@@ -691,12 +792,54 @@ def close(name):
 	if doc.docstatus != 1:
 		frappe.throw(_("Hanya Sales Order tersubmit yang dapat ditutup."), frappe.ValidationError)
 	if doc.status == "Closed":
-		warnings, credit = _order_warnings(doc)
-		return exists({"order": _order_data(doc), "warnings": warnings, "credit": credit})
+		return exists(_order_payload(doc))
 	doc.update_status("Closed")
 	doc.reload()
-	warnings, credit = _order_warnings(doc)
-	return success({"order": _order_data(doc), "warnings": warnings, "credit": credit, "closed": True})
+	response = _order_payload(doc)
+	response["closed"] = True
+	return success(response)
+
+
+@frappe.whitelist()
+def print_pdf(name, print_format=None):
+	require_roles(LIST_ROLES)
+	if not name or not frappe.db.exists("Sales Order", name):
+		frappe.throw(_("Sales Order tidak ditemukan."), frappe.DoesNotExistError)
+	doc = frappe.get_doc("Sales Order", name)
+	doc.check_permission("read")
+	_check_order_scope(doc)
+	if not frappe.has_permission("Sales Order", "print", doc=doc):
+		frappe.throw(_("Anda tidak memiliki izin mencetak Sales Order."), frappe.PermissionError)
+	from frappe.utils.print_utils import get_print
+
+	try:
+		pdf = get_print(
+			doctype="Sales Order",
+			name=doc.name,
+			print_format=print_format or None,
+			doc=doc,
+			as_pdf=True,
+		)
+	except Exception as exc:
+		frappe.log_error(title="SFA Order PDF failed", message=str(exc))
+		frappe.throw(
+			_("Gagal membuat PDF Sales Order. Coba lagi atau hubungi administrator."),
+			frappe.ValidationError,
+		)
+	if not pdf:
+		frappe.throw(_("PDF Sales Order kosong."), frappe.ValidationError)
+	file_name = f"{frappe.scrub(doc.name)}-{now_datetime().strftime('%Y%m%d%H%M%S')}.pdf"
+	file_doc = save_file(file_name, pdf, "Sales Order", doc.name, is_private=1)
+	return success(
+		{
+			"name": doc.name,
+			"file_name": file_doc.file_name,
+			"file_url": file_doc.file_url,
+			"print_format": print_format
+			or frappe.get_meta("Sales Order").default_print_format
+			or "Standard",
+		}
+	)
 
 
 @frappe.whitelist()

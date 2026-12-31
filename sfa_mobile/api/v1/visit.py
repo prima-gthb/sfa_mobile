@@ -200,13 +200,44 @@ def checkout(
 		frappe.throw("Kunjungan tidak dalam status Checked In.", frappe.ValidationError)
 
 	lat, lng = validate_coordinates(latitude, longitude)
+	linked_order = sales_order or doc.sales_order
+	if not linked_order:
+		rows = frappe.get_all(
+			"Sales Order",
+			filters={"custom_sfa_store_visit": doc.name, "docstatus": ["!=", 2]},
+			fields=["name"],
+			order_by="creation desc",
+			limit=1,
+		)
+		if rows:
+			linked_order = rows[0].name
+	if linked_order:
+		if not frappe.db.exists("Sales Order", linked_order):
+			frappe.throw("Sales Order tidak ditemukan.", frappe.DoesNotExistError)
+		order_meta = frappe.db.get_value(
+			"Sales Order",
+			linked_order,
+			["custom_sfa_sales_person", "customer"],
+			as_dict=True,
+		)
+		if (
+			order_meta.custom_sfa_sales_person
+			and order_meta.custom_sfa_sales_person != ctx["sales_person"]
+		):
+			frappe.throw("Sales Order ini milik sales lain.", frappe.PermissionError)
+		if order_meta.customer != doc.customer:
+			frappe.throw(
+				"Sales Order tidak sesuai dengan customer kunjungan.", frappe.ValidationError
+			)
+		sales_order = linked_order
+		has_order = 1
 	doc.checkout_latitude = lat
 	doc.checkout_longitude = lng
 	doc.checkout_accuracy = accuracy
 	doc.checkout_device_time = parse_client_datetime(checkout_device_time)
 	doc.checkout_photo = photo
 	doc.checkout_is_mock = cint(as_bool(is_mock_location))
-	doc.has_order = cint(as_bool(has_order))
+	doc.has_order = cint(as_bool(has_order)) if linked_order is None else 1
 	doc.no_order_reason = no_order_reason
 	doc.no_order_notes = no_order_notes
 	if sales_order:

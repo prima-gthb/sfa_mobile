@@ -74,6 +74,105 @@ def apply_setup():
 	ensure_role()
 	apply_role_permissions()
 	ensure_oauth_client()
+	ensure_sales_order_workflow()
+
+
+WORKFLOW_NAME = "SFA Sales Order Approval"
+WORKFLOW_STATES = [
+	{"state": "Draf", "doc_status": "0", "allow_edit": "Sales User"},
+	{"state": "Menunggu Persetujuan", "doc_status": "0", "allow_edit": "Sales Manager"},
+	{"state": "Disetujui", "doc_status": "1", "allow_edit": "Sales Manager"},
+	{"state": "Ditolak", "doc_status": "0", "allow_edit": "Sales User"},
+]
+WORKFLOW_ACTIONS = ["Ajukan", "Setujui", "Tolak", "Perbaiki"]
+WORKFLOW_TRANSITIONS = [
+	("Draf", "Ajukan", "Menunggu Persetujuan", "Sales User", 1),
+	("Draf", "Ajukan", "Menunggu Persetujuan", "Canvasser", 1),
+	("Menunggu Persetujuan", "Setujui", "Disetujui", "Sales Manager", 0),
+	("Menunggu Persetujuan", "Tolak", "Ditolak", "Sales Manager", 0),
+	("Ditolak", "Perbaiki", "Draf", "Sales User", 1),
+	("Ditolak", "Perbaiki", "Draf", "Canvasser", 1),
+]
+
+
+def ensure_sales_order_workflow():
+	if not frappe.db.exists("DocType", "Workflow"):
+		return
+	for state in WORKFLOW_STATES:
+		if not frappe.db.exists("Workflow State", state["state"]):
+			frappe.get_doc(
+				{
+					"doctype": "Workflow State",
+					"workflow_state_name": state["state"],
+				}
+			).insert()
+	for action in WORKFLOW_ACTIONS:
+		if not frappe.db.exists("Workflow Action Master", action):
+			frappe.get_doc(
+				{
+					"doctype": "Workflow Action Master",
+					"workflow_action_name": action,
+				}
+			).insert()
+
+	name = frappe.db.get_value(
+		"Workflow", {"document_type": "Sales Order", "is_active": 1}, "name"
+	)
+	if name and name != WORKFLOW_NAME:
+		other = frappe.get_doc("Workflow", name)
+		if other.workflow_name != WORKFLOW_NAME:
+			other.is_active = 0
+			other.save()
+			name = None
+	doc = frappe.get_doc("Workflow", name) if name else frappe.new_doc("Workflow")
+	desired = {
+		"workflow_name": WORKFLOW_NAME,
+		"document_type": "Sales Order",
+		"workflow_state_field": "workflow_state",
+		"is_active": 1,
+		"send_email_alert": 0,
+		"enable_action_confirmation": 0,
+	}
+	changed = False
+	for field, value in desired.items():
+		if doc.get(field) != value:
+			doc.set(field, value)
+			changed = True
+	current_states = [
+		{
+			"state": row.state,
+			"doc_status": row.doc_status,
+			"allow_edit": row.allow_edit,
+		}
+		for row in doc.get("states") or []
+	]
+	if current_states != WORKFLOW_STATES:
+		doc.set("states", [])
+		for state in WORKFLOW_STATES:
+			doc.append("states", state)
+		changed = True
+	current_transitions = [
+		(row.state, row.action, row.next_state, row.allowed, int(row.allow_self_approval or 0))
+		for row in doc.get("transitions") or []
+	]
+	desired_transitions = [tuple(row) for row in WORKFLOW_TRANSITIONS]
+	if current_transitions != desired_transitions:
+		doc.set("transitions", [])
+		for state, action, next_state, allowed, allow_self in WORKFLOW_TRANSITIONS:
+			doc.append(
+				"transitions",
+				{
+					"state": state,
+					"action": action,
+					"next_state": next_state,
+					"allowed": allowed,
+					"allow_self_approval": allow_self,
+				},
+			)
+		changed = True
+	if changed or doc.is_new():
+		doc.save()
+	return doc
 
 
 def ensure_settings():
