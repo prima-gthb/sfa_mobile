@@ -145,15 +145,23 @@ def _workflow_actions(doc):
 	except Exception:
 		return []
 	mobile = is_mobile_request()
-	return [
-		{
-			"action": row.get("action"),
-			"next_state": row.get("next_state"),
-			"allowed": row.get("allowed"),
-		}
-		for row in rows
-		if not (mobile and row.get("action") in ("Setujui", "Tolak"))
-	]
+	actions = []
+	seen = set()
+	for row in rows:
+		action = row.get("action")
+		if not action or action in seen:
+			continue
+		if mobile and action in ("Setujui", "Tolak"):
+			continue
+		seen.add(action)
+		actions.append(
+			{
+				"action": action,
+				"next_state": row.get("next_state"),
+				"allowed": row.get("allowed"),
+			}
+		)
+	return actions
 
 
 def _order_comments(name):
