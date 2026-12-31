@@ -211,7 +211,7 @@
    "fieldname": "location_tracking_enabled",
    "fieldtype": "Check",
    "label": "Location Tracking Enabled",
-   "default": "1"
+   "default": "0"
   },
   {
    "fieldname": "location_update_interval_seconds",

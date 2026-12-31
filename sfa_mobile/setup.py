@@ -20,7 +20,7 @@ SETTINGS_DEFAULTS = {
 	"require_photo": 1,
 	"require_reason_no_order": 1,
 	"allow_checkin_outside_radius": 1,
-	"location_tracking_enabled": 1,
+	"location_tracking_enabled": 0,
 	"location_update_interval_seconds": 60,
 	"location_distance_filter_meters": 25,
 	"location_batch_size": 50,

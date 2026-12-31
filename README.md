@@ -398,3 +398,19 @@ Test backend baru/diperbarui:
 
 Validasi Tahap 5: **69 test backend `sfa_mobile` lulus** (9 modul); core `frappe`/`erpnext`/`hrms`
 tetap bersih.
+
+## Tahap 6 rilis — kebijakan HTTPS dan tab Lokasi via setting
+
+Tidak ada DocType, custom field, atau API baru.
+
+- **Default `location_tracking_enabled` = 0** (`setup.py` dan `sfa_settings.json`). Tab **Lokasi**
+  pada aplikasi Flutter (`SupervisionScreen`) hanya dirender bila setting ini aktif; nilai default
+  mati karena tracking latar belakang (`location.push`/`give_consent`) belum diimplementasikan di
+  aplikasi. Admin dapat menyalakan kembali lewat **SFA Settings → Location Tracking Enabled**.
+  Site lama yang sudah menyimpan nilai `1` tidak diubah otomatis oleh `ensure_settings`; set
+  manual ke `0` bila tab Lokasi ingin disembunyikan.
+- Kebijakan HTTPS/cleartext release ada di repo Flutter (`AndroidManifest.xml`,
+  `network_security_config.xml`, `Info.plist`, serta validasi URL di Dart); tidak ada perubahan
+  pada core Frappe/ERPNext/HRMS.
+
+Validasi Tahap 6: **69 test backend `sfa_mobile` lulus**; core `frappe`/`erpnext`/`hrms` tetap bersih.
