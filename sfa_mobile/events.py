@@ -1,5 +1,6 @@
 import frappe
 from frappe import _
+from frappe.utils import cint
 
 SFA_ROLES = {"Sales User", "Canvasser"}
 HR_ROLES = {"HR User", "HR Manager", "System Manager"}
@@ -34,6 +35,26 @@ def employee_checkin_before_insert(doc, method=None):
 		frappe.throw(_("Mock location terdeteksi. Absensi ditolak."), frappe.ValidationError)
 
 
+def sales_order_validate(doc, method=None):
+	from sfa_mobile.utils.order_guard import apply_order_guard
+
+	apply_order_guard(doc)
+
+
+def sales_order_before_submit(doc, method=None):
+	from sfa_mobile.utils.order_guard import compute_order_risk, throw_if_order_blocked
+
+	risk = compute_order_risk(doc)
+	throw_if_order_blocked(doc, risk)
+	user = frappe.session.user
+	if user != "Administrator":
+		roles = set(frappe.get_roles(user))
+		if "System Manager" not in roles and doc.get("workflow_state") != "Disetujui":
+			frappe.throw(
+				_("Sales Order harus disetujui melalui Workflow."), frappe.ValidationError
+			)
+
+
 def sales_invoice_before_validate(doc, method=None):
 	from sfa_mobile.utils.canvass import validate_canvass_invoice_before_validate
 
@@ -44,12 +65,87 @@ def sales_invoice_validate(doc, method=None):
 	from sfa_mobile.utils.canvass import validate_canvass_sales_invoice
 
 	validate_canvass_sales_invoice(doc, method=method)
+	_guard_stock_role_sales_invoice(doc)
+	_guard_manager_sales_invoice(doc)
+
+
+def sales_invoice_before_submit(doc, method=None):
+	if not cint(doc.get("is_return")):
+		return
+	if doc.get("workflow_state") != "Diterima Gudang":
+		frappe.throw(
+			_("Retur harus melalui Workflow: Setujui Retur lalu aksi Terima Barang."),
+			frappe.ValidationError,
+		)
+	user = frappe.session.user
+	if user == "Administrator":
+		return
+	roles = set(frappe.get_roles(user))
+	if not roles & {"Stock User", "Stock Manager", "System Manager"}:
+		frappe.throw(
+			_("Penerimaan barang retur hanya dapat dilakukan role gudang."),
+			frappe.PermissionError,
+		)
+
+
+def _guard_stock_role_sales_invoice(doc):
+	user = frappe.session.user
+	if user == "Administrator":
+		return
+	roles = set(frappe.get_roles(user))
+	stock_roles = roles & {"Stock User", "Stock Manager"}
+	other_roles = roles & {
+		"Canvasser",
+		"Sales User",
+		"Sales Manager",
+		"Accounts User",
+		"System Manager",
+	}
+	if not stock_roles or other_roles:
+		return
+	if not cint(doc.get("is_return")):
+		frappe.throw(
+			_("Role gudang hanya dapat memproses penerimaan barang retur."),
+			frappe.PermissionError,
+		)
+	if doc.get("workflow_state") not in ("Disetujui Supervisor", "Diterima Gudang"):
+		frappe.throw(
+			_("Retur belum disetujui supervisor."), frappe.ValidationError
+		)
+
+
+def _guard_manager_sales_invoice(doc):
+	user = frappe.session.user
+	if user == "Administrator":
+		return
+	roles = set(frappe.get_roles(user))
+	if not ("Sales Manager" in roles and not roles & {"Canvasser", "Sales User", "Accounts User", "System Manager", "Stock User", "Stock Manager"}):
+		return
+	if not cint(doc.get("is_return")):
+		frappe.throw(
+			_("Sales Manager hanya dapat memproses retur melalui Workflow."),
+			frappe.PermissionError,
+		)
 
 
 def payment_entry_validate(doc, method=None):
+	from sfa_mobile.utils.billing_guard import ensure_receipt_number
 	from sfa_mobile.utils.canvass import validate_canvass_payment_entry
 
 	validate_canvass_payment_entry(doc, method=method)
+	ensure_receipt_number(doc)
+
+
+def stock_reconciliation_validate(doc, method=None):
+	from sfa_mobile.utils.stock_count import validate_stock_reconciliation_guard
+
+	validate_stock_reconciliation_guard(doc)
+
+
+def stock_reconciliation_before_submit(doc, method=None):
+	from sfa_mobile.utils.stock_count import before_submit_stock_reconciliation
+
+	before_submit_stock_reconciliation(doc)
 
 
 def stock_entry_validate(doc, method=None):

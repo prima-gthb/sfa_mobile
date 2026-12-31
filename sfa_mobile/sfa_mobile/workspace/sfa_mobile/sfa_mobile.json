@@ -16,7 +16,7 @@
    "hidden": 0,
    "is_query_report": 0,
    "label": "Laporan SFA",
-   "link_count": 3,
+   "link_count": 5,
    "onboard": 0,
    "type": "Card Break"
   },
@@ -46,6 +46,26 @@
    "label": "SFA Visit Review",
    "link_count": 0,
    "link_to": "SFA Visit Review",
+   "link_type": "Report",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 1,
+   "label": "SFA Receivable Confirmation",
+   "link_count": 0,
+   "link_to": "SFA Receivable Confirmation",
+   "link_type": "Report",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 1,
+   "label": "SFA Daily Deposit",
+   "link_count": 0,
+   "link_to": "SFA Daily Deposit",
    "link_type": "Report",
    "onboard": 0,
    "type": "Link"
@@ -167,7 +187,7 @@
    "type": "Link"
   }
  ],
- "modified": "2026-12-31 15:00:00.000000",
+ "modified": "2026-12-31 17:00:00.000000",
  "modified_by": "Administrator",
  "module": "SFA Mobile",
  "name": "SFA Mobile",

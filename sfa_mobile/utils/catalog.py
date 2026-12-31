@@ -409,6 +409,38 @@ def get_pricing_details(
 	}
 
 
+def get_overdue_invoices(customer, company=None, limit=100):
+	company = company or default_company()
+	today = getdate(nowdate())
+	rows = frappe.get_all(
+		"Sales Invoice",
+		filters={
+			"customer": customer,
+			"company": company,
+			"docstatus": 1,
+			"outstanding_amount": [">", 0],
+			"due_date": ["<", today],
+			"is_return": 0,
+		},
+		fields=["name", "posting_date", "due_date", "outstanding_amount", "grand_total", "currency"],
+		order_by="due_date asc, name asc",
+		limit=min(max(cint(limit) or 100, 1), 500),
+	)
+	result = []
+	for row in rows:
+		result.append(
+			{
+				"name": row.name,
+				"posting_date": str(row.posting_date) if row.posting_date else None,
+				"due_date": str(row.due_date) if row.due_date else None,
+				"outstanding_amount": flt(row.outstanding_amount),
+				"grand_total": flt(row.grand_total),
+				"currency": row.currency,
+			}
+		)
+	return result
+
+
 def get_credit_status(customer, company=None, extra_amount=0):
 	company = company or default_company()
 	credit_limit = flt(get_credit_limit(customer, company))
@@ -419,6 +451,8 @@ def get_credit_status(customer, company=None, extra_amount=0):
 	extra_amount = flt(extra_amount)
 	projected = outstanding + extra_amount
 	exceeded = bool(credit_limit > 0 and not bypass and projected > credit_limit)
+	overdue_invoices = get_overdue_invoices(customer, company)
+	overdue_amount = round(sum(flt(row["outstanding_amount"]) for row in overdue_invoices), 2)
 	return {
 		"customer": customer,
 		"company": company,
@@ -430,6 +464,10 @@ def get_credit_status(customer, company=None, extra_amount=0):
 		"bypass": bypass,
 		"exceeded": exceeded,
 		"exceed_amount": max(0.0, projected - credit_limit) if exceeded else 0.0,
+		"overdue": bool(overdue_invoices),
+		"overdue_count": len(overdue_invoices),
+		"overdue_amount": overdue_amount,
+		"overdue_invoices": overdue_invoices,
 	}
 
 
@@ -486,6 +524,19 @@ def get_stock_warning_rows(rows, warehouses, customer, company, total_amount=0):
 				"message": _(
 					"Limit piutang terlampaui: limit {0}, proyeksi piutang {1}."
 				).format(credit["credit_limit"], credit["projected_outstanding"]),
+			}
+		)
+	if credit["overdue"]:
+		warnings.append(
+			{
+				"type": "credit",
+				"code": "overdue_invoice",
+				"overdue_count": credit["overdue_count"],
+				"overdue_amount": credit["overdue_amount"],
+				"invoices": [row["name"] for row in credit["overdue_invoices"]],
+				"message": _(
+					"Customer memiliki {0} invoice overdue dengan total {1}."
+				).format(credit["overdue_count"], credit["overdue_amount"]),
 			}
 		)
 	return warnings, credit

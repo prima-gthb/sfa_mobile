@@ -42,6 +42,7 @@ PAYMENT_FIELDS = [
 	"custom_sfa_canvass_session",
 	"custom_sfa_sales_person",
 	"custom_sfa_client_created_at",
+	"custom_sfa_receipt_no",
 	"party_type",
 	"party",
 	"party_name",

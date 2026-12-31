@@ -49,6 +49,10 @@
   "require_location_consent",
   "section_sales",
   "credit_limit_action",
+  "overdue_invoice_action",
+  "split_invoice_window_hours",
+  "split_invoice_threshold_amount",
+  "stock_count_interval_days",
   "stock_warning",
   "sync_page_size",
   "max_sync_retries",
@@ -297,6 +301,34 @@
    "fieldtype": "Select",
    "label": "Credit Limit Action",
    "options": "Warn\nBlock"
+  },
+  {
+   "fieldname": "overdue_invoice_action",
+   "fieldtype": "Select",
+   "label": "Overdue Invoice Action",
+   "options": "Warn\nBlock",
+   "description": "Blokir atau hanya beri peringatan bila customer masih memiliki Sales Invoice overdue."
+  },
+  {
+   "fieldname": "split_invoice_window_hours",
+   "fieldtype": "Int",
+   "label": "Split Invoice Window (hours)",
+   "default": "24",
+   "description": "Periode pendek untuk mendeteksi beberapa Sales Order customer yang sama."
+  },
+  {
+   "fieldname": "split_invoice_threshold_amount",
+   "fieldtype": "Currency",
+   "label": "Split Invoice Threshold Amount",
+   "default": "0",
+   "description": "0 = gunakan Credit Limit customer sebagai ambang nilai gabungan."
+  },
+  {
+   "fieldname": "stock_count_interval_days",
+   "fieldtype": "Int",
+   "label": "Stock Count Interval (days)",
+   "default": "30",
+   "description": "Interval pengingat Stock Reconciliation blind count berkala; 0 = nonaktif."
   },
   {
    "fieldname": "stock_warning",

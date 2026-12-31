@@ -371,6 +371,27 @@ class TestStockApi(SFAStage3TestCase):
 
 
 class TestOrderApi(SFAStage3TestCase):
+	def setUp(self):
+		super().setUp()
+		frappe.set_user("Administrator")
+		for name in frappe.get_all(
+			"Sales Order",
+			filters={
+				"custom_sfa_sales_person": [
+					"in",
+					[self.sp_sales1, self.sp_sales2, self.sp_sales_b],
+				]
+			},
+			pluck="name",
+		):
+			try:
+				doc = frappe.get_doc("Sales Order", name)
+				if doc.docstatus == 1:
+					doc.cancel()
+				frappe.delete_doc("Sales Order", name, ignore_permissions=True, force=True)
+			except Exception:
+				pass
+
 	def test_create_draft_server_pricing_and_warnings(self):
 		frappe.set_user(self.user_sales1)
 		uid = str(uuid.uuid4())

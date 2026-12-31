@@ -45,15 +45,24 @@ doc_events = {
 	"Employee Checkin": {
 		"before_insert": "sfa_mobile.events.employee_checkin_before_insert",
 	},
+	"Sales Order": {
+		"validate": "sfa_mobile.events.sales_order_validate",
+		"before_submit": "sfa_mobile.events.sales_order_before_submit",
+	},
 	"Sales Invoice": {
 		"before_validate": "sfa_mobile.events.sales_invoice_before_validate",
 		"validate": "sfa_mobile.events.sales_invoice_validate",
+		"before_submit": "sfa_mobile.events.sales_invoice_before_submit",
 	},
 	"Payment Entry": {
 		"validate": "sfa_mobile.events.payment_entry_validate",
 	},
 	"Stock Entry": {
 		"validate": "sfa_mobile.events.stock_entry_validate",
+	},
+	"Stock Reconciliation": {
+		"validate": "sfa_mobile.events.stock_reconciliation_validate",
+		"before_submit": "sfa_mobile.events.stock_reconciliation_before_submit",
 	},
 }
 
@@ -62,5 +71,6 @@ doc_events = {
 scheduler_events = {
 	"daily": [
 		"sfa_mobile.tasks.purge_location_logs",
+		"sfa_mobile.tasks.ensure_periodic_stock_count_reminders",
 	],
 }

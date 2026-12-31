@@ -26,6 +26,7 @@ from sfa_mobile.utils.context import (
 	require_user_permissions,
 )
 from sfa_mobile.utils.dates import parse_client_datetime
+from sfa_mobile.utils.order_guard import refresh_order_risk
 from sfa_mobile.utils.response import conflict, exists, success
 from sfa_mobile.utils.security import is_mobile_request
 
@@ -59,6 +60,12 @@ ORDER_FIELDS = [
 	"custom_sfa_store_visit",
 	"custom_sfa_sales_person",
 	"custom_sfa_client_created_at",
+	"custom_sfa_credit_flag",
+	"custom_sfa_split_invoice_flag",
+	"custom_sfa_split_invoice_total",
+	"custom_sfa_split_invoice_count",
+	"custom_sfa_requires_escalation",
+	"custom_sfa_escalation_reason",
 	"creation",
 	"modified",
 	"owner",
@@ -102,6 +109,7 @@ LIST_ORDER_FIELDS = [
 	"custom_sfa_uuid",
 	"custom_sfa_store_visit",
 	"custom_sfa_sales_person",
+	"custom_sfa_requires_escalation",
 	"modified",
 ]
 
@@ -303,6 +311,21 @@ def _order_warnings(doc, warehouses=None):
 	warnings, credit = get_stock_warning_rows(
 		rows, warehouses, doc.customer, doc.company, total_amount=doc.grand_total
 	)
+	if cint(doc.get("custom_sfa_split_invoice_flag")):
+		combined = flt(doc.get("custom_sfa_split_invoice_total"))
+		count = cint(doc.get("custom_sfa_split_invoice_count"))
+		warnings.append(
+			{
+				"type": "credit",
+				"code": "split_invoice_detected",
+				"order_count": count,
+				"combined_total": combined,
+				"message": _(
+					"Terdeteksi {0} order customer yang sama dalam periode pendek "
+					"dengan nilai gabungan {1}; perlu persetujuan eskalasi."
+				).format(count, combined),
+			}
+		)
 	return warnings, credit
 
 
@@ -398,6 +421,13 @@ def _warnings_from_rows(rows, warehouses, customer, company, total_amount):
 		frappe.throw(
 			_("Limit piutang terlampaui untuk {0}. Limit {1}, proyeksi piutang {2}.").format(
 				customer, credit["credit_limit"], credit["projected_outstanding"]
+			),
+			frappe.ValidationError,
+		)
+	if credit["overdue"] and (settings.overdue_invoice_action or "Warn").lower() == "block":
+		frappe.throw(
+			_("Customer {0} memiliki {1} invoice overdue dengan total {2}.").format(
+				customer, credit["overdue_count"], credit["overdue_amount"]
 			),
 			frappe.ValidationError,
 		)
@@ -745,6 +775,8 @@ def workflow_action(name, action):
 	doc = frappe.get_doc("Sales Order", name)
 	doc.check_permission("read")
 	_check_order_scope(doc)
+	if action in ("Ajukan", "Setujui"):
+		refresh_order_risk(doc)
 	transitions = get_transitions(doc)
 	if not any(row.get("action") == action for row in transitions):
 		frappe.throw(
@@ -772,6 +804,7 @@ def submit(name):
 	if doc.docstatus == 2:
 		frappe.throw(_("Sales Order yang dibatalkan tidak dapat di-submit."), frappe.ValidationError)
 	if get_workflow_name(doc.doctype):
+		refresh_order_risk(doc)
 		transitions = get_transitions(doc)
 		approve = next(
 			(row for row in transitions if row.get("action") == "Setujui"), None
@@ -859,4 +892,5 @@ def credit_status(customer):
 	status = get_credit_status(doc.name, company=company)
 	settings = frappe.get_single("SFA Settings")
 	status["credit_limit_action"] = settings.credit_limit_action or "Warn"
+	status["overdue_invoice_action"] = settings.overdue_invoice_action or "Warn"
 	return success(status)

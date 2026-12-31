@@ -60,6 +60,7 @@ INVOICE_BRIEF_FIELDS = [
 	"custom_sfa_canvass_session",
 	"custom_sfa_sales_person",
 	"custom_sfa_store_visit",
+	"workflow_state",
 	"creation",
 	"modified",
 ]
@@ -109,6 +110,7 @@ PAYMENT_BRIEF_FIELDS = [
 	"custom_sfa_uuid",
 	"custom_sfa_canvass_session",
 	"custom_sfa_sales_person",
+	"custom_sfa_receipt_no",
 	"party",
 	"party_name",
 	"company",
@@ -434,6 +436,20 @@ def session_data(doc, with_details=False):
 		invoices = session_invoice_rows(doc.name)
 		data["invoices"] = [row for row in invoices if not cint(row.is_return)]
 		data["returns"] = [row for row in invoices if cint(row.is_return)]
+		pending_returns = frappe.get_all(
+			"Sales Invoice",
+			filters={
+				"custom_sfa_canvass_session": doc.name,
+				"is_return": 1,
+				"docstatus": 0,
+			},
+			fields=INVOICE_BRIEF_FIELDS,
+			order_by="creation desc",
+			limit=100,
+		)
+		data["pending_returns"] = [
+			row for row in pending_returns if row.get("workflow_state") != "Ditolak"
+		]
 		data["payments"] = session_payment_rows(doc.name)
 	return data
 
@@ -724,15 +740,24 @@ def validate_canvass_sales_invoice(doc, method=None):
 	)
 	if not session:
 		frappe.throw(_("Canvass Session {0} tidak ditemukan.").format(session_name), frappe.DoesNotExistError)
-	if session.status != "Open":
+	if session.status != "Open" and not cint(doc.get("is_return")):
 		frappe.throw(
 			_("Sesi canvass harus berstatus Open (status {0}).").format(session.status),
+			frappe.ValidationError,
+		)
+	if cint(doc.get("is_return")) and session.status not in ("Open", "Closed"):
+		frappe.throw(
+			_("Retur canvass tidak dapat diproses pada sesi berstatus {0}.").format(
+				session.status
+			),
 			frappe.ValidationError,
 		)
 	user = frappe.session.user
 	roles = set(frappe.get_roles(user))
 	if user != "Administrator" and "System Manager" not in roles and session.user != user:
-		frappe.throw(_("Sesi canvass milik user lain."), frappe.PermissionError)
+		workflow_roles = roles & {"Sales Manager", "Stock User", "Stock Manager"}
+		if not (cint(doc.get("is_return")) and not doc.is_new() and workflow_roles):
+			frappe.throw(_("Sesi canvass milik user lain."), frappe.PermissionError)
 	if not cint(doc.get("update_stock")):
 		frappe.throw(
 			_("Sales Invoice canvass harus memakai update_stock=1."), frappe.ValidationError

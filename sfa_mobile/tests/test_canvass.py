@@ -1,6 +1,7 @@
 import uuid
 
 import frappe
+from frappe.model.workflow import apply_workflow
 from frappe.utils import flt, nowdate
 
 from sfa_mobile.api.v1 import billing as billing_api
@@ -307,6 +308,25 @@ class SFACanvassTestCase(SFATestCase):
 	def _submit_payment(self, payment_name):
 		frappe.set_user(self.user_accounts)
 		return billing_api.submit_payment(name=payment_name)
+
+	def _approve_and_receive_return(self, name):
+		previous = frappe.session.user
+		try:
+			frappe.set_user(self.user_manager_a)
+			doc = frappe.get_doc("Sales Invoice", name)
+			apply_workflow(doc, "Setujui Retur")
+			doc.reload()
+			self.assertEqual(doc.workflow_state, "Disetujui Supervisor")
+			self.assertEqual(doc.docstatus, 0)
+			frappe.set_user(self.user_stock)
+			doc = frappe.get_doc("Sales Invoice", name)
+			received = apply_workflow(doc, "Terima Barang")
+			received.reload()
+			self.assertEqual(received.workflow_state, "Diterima Gudang")
+			self.assertEqual(received.docstatus, 1)
+			return received
+		finally:
+			frappe.set_user(previous)
 
 	def _bin_qty(self, warehouse, item_code=None):
 		return flt(
@@ -755,6 +775,7 @@ class SFACanvassTestCase(SFATestCase):
 		self.assertEqual(created["status"], "success")
 		payment = created["data"]["payment"]
 		self.assertEqual(payment["docstatus"], 0)
+		self.assertTrue(payment["custom_sfa_receipt_no"].startswith("SFA-RCPT-"))
 		self.assertEqual(payment["custom_sfa_canvass_session"], session)
 		self.assertEqual(payment["custom_sfa_sales_person"], self.sp_canvasser)
 		self.assertEqual(payment["party"], self.customer_own)
@@ -866,7 +887,8 @@ class SFACanvassTestCase(SFATestCase):
 		self.assertEqual(created["status"], "success")
 		return_invoice = created["data"]["invoice"]
 		self.assertTrue(return_invoice["is_return"])
-		self.assertEqual(return_invoice["docstatus"], 1)
+		self.assertEqual(return_invoice["docstatus"], 0)
+		self.assertEqual(return_invoice["workflow_state"], "Menunggu Supervisor")
 		self.assertEqual(return_invoice["return_against"], invoice["name"])
 		self.assertEqual(return_invoice["update_stock"], 1)
 		self.assertEqual(return_invoice["set_warehouse"], self.wh_vehicle)
@@ -874,13 +896,14 @@ class SFACanvassTestCase(SFATestCase):
 		self.assertEqual(return_invoice["custom_sfa_sales_person"], self.sp_canvasser)
 		self.assertAlmostEqual(return_invoice["items"][0]["qty"], -1.0, places=2)
 		self.assertAlmostEqual(return_invoice["items"][0]["rate"], 10000.0, places=2)
-		self.assertAlmostEqual(self._bin_qty(self.wh_vehicle), 3.0)
+		# Barang belum diterima gudang sampai supervisor setuju dan gudang menerima.
+		self.assertAlmostEqual(self._bin_qty(self.wh_vehicle), 2.0)
 		self.assertAlmostEqual(self._bin_qty(self.wh_main), 5.0)
 
 		repeat = canvass_api.create_return(**return_payload)
 		self.assertEqual(repeat["status"], "exists")
 		self.assertEqual(repeat["data"]["invoice"]["name"], return_invoice["name"])
-		self.assertAlmostEqual(self._bin_qty(self.wh_vehicle), 3.0)
+		self.assertAlmostEqual(self._bin_qty(self.wh_vehicle), 2.0)
 		conflict = canvass_api.create_return(
 			uuid=return_payload["uuid"],
 			return_against=invoice["name"],
@@ -888,7 +911,6 @@ class SFACanvassTestCase(SFATestCase):
 			session=session,
 		)
 		self.assertEqual(conflict["status"], "conflict")
-		self.assertAlmostEqual(self._bin_qty(self.wh_vehicle), 3.0)
 		self.assertRaises(
 			frappe.ValidationError,
 			canvass_api.create_return,
@@ -898,6 +920,28 @@ class SFACanvassTestCase(SFATestCase):
 			session=session,
 		)
 
+		pending = canvass_api.session_detail(session)["data"]["session"]
+		self.assertAlmostEqual(pending["total_returns"], 0.0, places=2)
+		self.assertEqual(len(pending["pending_returns"]), 1)
+		self.assertEqual(pending["pending_returns"][0]["name"], return_invoice["name"])
+
+		# Bypass server: gudang tidak boleh submit sebelum aksi Terima Barang.
+		frappe.set_user(self.user_stock)
+		draft_return = frappe.get_doc("Sales Invoice", return_invoice["name"])
+		draft_return.flags.ignore_permissions = True
+		with self.assertRaises(frappe.ValidationError):
+			draft_return.submit()
+		# Pembuat retur tidak boleh menyetujui sendiri.
+		frappe.set_user(self.user_canvasser)
+		draft_return = frappe.get_doc("Sales Invoice", return_invoice["name"])
+		with self.assertRaises(frappe.ValidationError):
+			apply_workflow(draft_return, "Setujui Retur")
+		frappe.set_user(self.user_canvasser)
+
+		self._approve_and_receive_return(return_invoice["name"])
+		self.assertAlmostEqual(self._bin_qty(self.wh_vehicle), 3.0)
+		self.assertAlmostEqual(self._bin_qty(self.wh_main), 5.0)
+
 		detail = canvass_api.session_detail(session)["data"]["session"]
 		self.assertAlmostEqual(detail["total_invoiced"], 30000.0, places=2)
 		self.assertAlmostEqual(detail["total_returns"], 10000.0, places=2)
@@ -906,6 +950,7 @@ class SFACanvassTestCase(SFATestCase):
 		self.assertEqual(detail["return_count"], 1)
 		self.assertEqual(len(detail["invoices"]), 1)
 		self.assertEqual(len(detail["returns"]), 1)
+		self.assertEqual(len(detail["pending_returns"]), 0)
 		frappe.set_user(self.user_canvasser)
 		canvass_api.session_close(name=session, deposited_amount=50000, deposits=[])
 		self.assertRaises(
@@ -931,6 +976,7 @@ class SFACanvassTestCase(SFATestCase):
 			items=[{"item_code": self.item_code, "qty": 1, "uom": "Nos"}],
 			session=session,
 		)["data"]["invoice"]
+		self._approve_and_receive_return(return_invoice["name"])
 
 		frappe.set_user(self.user_canvasser)
 		detail = canvass_api.session_detail(session)["data"]["session"]
@@ -1089,9 +1135,11 @@ class SFACanvassTestCase(SFATestCase):
 		}
 		returned = sync_api.push(operations=[return_operation])["data"]
 		self.assertEqual(returned["results"][0]["status"], "success")
-		self.assertEqual(
-			returned["results"][0]["data"]["invoice"]["return_against"], invoice["name"]
-		)
+		returned_invoice = returned["results"][0]["data"]["invoice"]
+		self.assertEqual(returned_invoice["return_against"], invoice["name"])
+		self.assertEqual(returned_invoice["docstatus"], 0)
+		self.assertAlmostEqual(self._bin_qty(self.wh_vehicle), 6.0)
+		self._approve_and_receive_return(returned_invoice["name"])
 		self.assertAlmostEqual(self._bin_qty(self.wh_vehicle), 7.0)
 
 		payment_operation = {

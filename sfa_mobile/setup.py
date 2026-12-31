@@ -31,6 +31,10 @@ SETTINGS_DEFAULTS = {
 	"location_retention_days": 30,
 	"require_location_consent": 1,
 	"credit_limit_action": "Warn",
+	"overdue_invoice_action": "Warn",
+	"split_invoice_window_hours": 24,
+	"split_invoice_threshold_amount": 0,
+	"stock_count_interval_days": 30,
 	"stock_warning": 1,
 	"sync_page_size": 200,
 	"max_sync_retries": 5,
@@ -52,10 +56,17 @@ PERMISSION_CHANGES = [
 	("Sales Order", "Sales User", 0, {"read": 1, "write": 1, "create": 1, "delete": 0, "submit": 0, "cancel": 0, "amend": 0}),
 	("Sales Invoice", "Sales User", 0, {"read": 1, "write": 0, "create": 0, "submit": 0, "delete": 0, "cancel": 0, "amend": 0}),
 	("Sales Invoice", "Canvasser", 0, {"read": 1, "write": 1, "create": 1, "submit": 1, "delete": 0, "cancel": 0, "amend": 0}),
-	("Sales Invoice", "Sales Manager", 0, {"read": 1}),
+	("Sales Invoice", "Stock User", 0, {"read": 1, "write": 1, "submit": 1}),
+	("Sales Invoice", "Stock Manager", 0, {"read": 1, "write": 1, "submit": 1}),
+	("Sales Invoice", "Sales Manager", 0, {"read": 1, "write": 1}),
+	("Account", "Sales Manager", 0, {"read": 1}),
+	("Account", "Stock User", 0, {"read": 1}),
+	("Account", "Stock Manager", 0, {"read": 1}),
 	("Payment Entry", "Sales User", 1, {"read": 1, "write": 1, "create": 1, "submit": 0, "delete": 0, "cancel": 0, "amend": 0}),
 	("Payment Entry", "Canvasser", 0, {"read": 1, "write": 1, "create": 1, "submit": 0, "delete": 0, "cancel": 0, "amend": 0}),
 	("Payment Entry", "Sales Manager", 0, {"read": 1}),
+	("Stock Reconciliation", "Stock User", 0, {"read": 1, "write": 1, "create": 1, "submit": 0}),
+	("Stock Reconciliation", "Stock Manager", 0, {"read": 1, "write": 1, "create": 1, "submit": 1}),
 	("Employee Checkin", "Sales User", 1, {"read": 1, "create": 1, "write": 0, "delete": 0}),
 	("Employee Checkin", "Canvasser", 1, {"read": 1, "create": 1, "write": 0, "delete": 0}),
 	("Employee Checkin", "Sales Manager", 0, {"read": 1}),
@@ -80,30 +91,187 @@ def apply_setup():
 	apply_role_permissions()
 	ensure_oauth_client()
 	ensure_sales_order_workflow()
+	ensure_credit_controller()
+	ensure_sales_invoice_workflow()
+	ensure_stock_reconciliation_workflow()
 
 
 WORKFLOW_NAME = "SFA Sales Order Approval"
 WORKFLOW_STATES = [
 	{"state": "Draf", "doc_status": "0", "allow_edit": "Sales User"},
 	{"state": "Menunggu Persetujuan", "doc_status": "0", "allow_edit": "Sales Manager"},
+	{"state": "Menunggu Persetujuan Eskalasi", "doc_status": "0", "allow_edit": "Sales Manager"},
 	{"state": "Disetujui", "doc_status": "1", "allow_edit": "Sales Manager"},
 	{"state": "Ditolak", "doc_status": "0", "allow_edit": "Sales User"},
 ]
 WORKFLOW_ACTIONS = ["Ajukan", "Setujui", "Tolak", "Perbaiki"]
+# (state, action, next_state, allowed role, allow_self_approval, condition)
 WORKFLOW_TRANSITIONS = [
-	("Draf", "Ajukan", "Menunggu Persetujuan", "Sales User", 1),
-	("Draf", "Ajukan", "Menunggu Persetujuan", "Canvasser", 1),
-	("Menunggu Persetujuan", "Setujui", "Disetujui", "Sales Manager", 0),
-	("Menunggu Persetujuan", "Tolak", "Ditolak", "Sales Manager", 0),
-	("Ditolak", "Perbaiki", "Draf", "Sales User", 1),
-	("Ditolak", "Perbaiki", "Draf", "Canvasser", 1),
+	(
+		"Draf",
+		"Ajukan",
+		"Menunggu Persetujuan",
+		"Sales User",
+		1,
+		'not doc.get("custom_sfa_requires_escalation")',
+	),
+	(
+		"Draf",
+		"Ajukan",
+		"Menunggu Persetujuan",
+		"Canvasser",
+		1,
+		'not doc.get("custom_sfa_requires_escalation")',
+	),
+	(
+		"Draf",
+		"Ajukan",
+		"Menunggu Persetujuan Eskalasi",
+		"Sales User",
+		1,
+		'doc.get("custom_sfa_requires_escalation")',
+	),
+	(
+		"Draf",
+		"Ajukan",
+		"Menunggu Persetujuan Eskalasi",
+		"Canvasser",
+		1,
+		'doc.get("custom_sfa_requires_escalation")',
+	),
+	("Menunggu Persetujuan", "Setujui", "Disetujui", "Sales Manager", 0, None),
+	("Menunggu Persetujuan", "Tolak", "Ditolak", "Sales Manager", 0, None),
+	(
+		"Menunggu Persetujuan Eskalasi",
+		"Setujui",
+		"Disetujui",
+		"Sales Manager",
+		0,
+		None,
+	),
+	(
+		"Menunggu Persetujuan Eskalasi",
+		"Tolak",
+		"Ditolak",
+		"Sales Manager",
+		0,
+		None,
+	),
+	("Ditolak", "Perbaiki", "Draf", "Sales User", 1, None),
+	("Ditolak", "Perbaiki", "Draf", "Canvasser", 1, None),
+]
+
+SALES_INVOICE_WORKFLOW_NAME = "SFA Sales Invoice Return Approval"
+SALES_INVOICE_WORKFLOW_STATES = [
+	{"state": "Draf", "doc_status": "0", "allow_edit": "Canvasser"},
+	{"state": "Menunggu Supervisor", "doc_status": "0", "allow_edit": "Sales Manager"},
+	{"state": "Disetujui Supervisor", "doc_status": "0", "allow_edit": "Sales Manager"},
+	{"state": "Ditolak", "doc_status": "0", "allow_edit": "Canvasser"},
+	{"state": "Selesai", "doc_status": "1", "allow_edit": "Accounts User"},
+	{"state": "Diterima Gudang", "doc_status": "1", "allow_edit": "Stock User"},
+]
+SALES_INVOICE_WORKFLOW_ACTIONS = [
+	"Ajukan Retur",
+	"Setujui Retur",
+	"Tolak Retur",
+	"Terima Barang",
+	"Perbaiki Retur",
+]
+SALES_INVOICE_WORKFLOW_TRANSITIONS = [
+	("Draf", "Ajukan Retur", "Menunggu Supervisor", "Canvasser", 1, None),
+	(
+		"Menunggu Supervisor",
+		"Setujui Retur",
+		"Disetujui Supervisor",
+		"Sales Manager",
+		0,
+		None,
+	),
+	("Menunggu Supervisor", "Tolak Retur", "Ditolak", "Sales Manager", 0, None),
+	(
+		"Disetujui Supervisor",
+		"Terima Barang",
+		"Diterima Gudang",
+		"Stock User",
+		0,
+		None,
+	),
+	(
+		"Disetujui Supervisor",
+		"Terima Barang",
+		"Diterima Gudang",
+		"Stock Manager",
+		0,
+		None,
+	),
+	(
+		"Disetujui Supervisor",
+		"Terima Barang",
+		"Diterima Gudang",
+		"System Manager",
+		0,
+		None,
+	),
+	("Ditolak", "Perbaiki Retur", "Draf", "Canvasser", 1, None),
+]
+
+STOCK_RECONCILIATION_WORKFLOW_NAME = "SFA Stock Reconciliation Approval"
+STOCK_RECONCILIATION_WORKFLOW_STATES = [
+	{"state": "Draft Hitung", "doc_status": "0", "allow_edit": "Stock User"},
+	{
+		"state": "Menunggu Persetujuan",
+		"doc_status": "0",
+		"allow_edit": "Stock Manager",
+	},
+	{"state": "Disetujui", "doc_status": "1", "allow_edit": "Stock Manager"},
+	{"state": "Ditolak", "doc_status": "0", "allow_edit": "Stock User"},
+]
+STOCK_RECONCILIATION_WORKFLOW_ACTIONS = [
+	"Ajukan Hitung",
+	"Setujui Hitung",
+	"Tolak Hitung",
+	"Perbaiki Hitung",
+]
+STOCK_RECONCILIATION_WORKFLOW_TRANSITIONS = [
+	(
+		"Draft Hitung",
+		"Ajukan Hitung",
+		"Menunggu Persetujuan",
+		"Stock User",
+		1,
+		None,
+	),
+	(
+		"Menunggu Persetujuan",
+		"Setujui Hitung",
+		"Disetujui",
+		"Stock Manager",
+		0,
+		None,
+	),
+	(
+		"Menunggu Persetujuan",
+		"Tolak Hitung",
+		"Ditolak",
+		"Stock Manager",
+		0,
+		None,
+	),
+	("Ditolak", "Perbaiki Hitung", "Draft Hitung", "Stock User", 1, None),
 ]
 
 
-def ensure_sales_order_workflow():
+def _ensure_workflow(
+	workflow_name,
+	doctype,
+	states,
+	actions,
+	transitions,
+	workflow_state_field="workflow_state",
+):
 	if not frappe.db.exists("DocType", "Workflow"):
-		return
-	for state in WORKFLOW_STATES:
+		return None
+	for state in states:
 		if not frappe.db.exists("Workflow State", state["state"]):
 			frappe.get_doc(
 				{
@@ -111,7 +279,7 @@ def ensure_sales_order_workflow():
 					"workflow_state_name": state["state"],
 				}
 			).insert()
-	for action in WORKFLOW_ACTIONS:
+	for action in actions:
 		if not frappe.db.exists("Workflow Action Master", action):
 			frappe.get_doc(
 				{
@@ -121,19 +289,19 @@ def ensure_sales_order_workflow():
 			).insert()
 
 	name = frappe.db.get_value(
-		"Workflow", {"document_type": "Sales Order", "is_active": 1}, "name"
+		"Workflow", {"document_type": doctype, "is_active": 1}, "name"
 	)
-	if name and name != WORKFLOW_NAME:
+	if name and name != workflow_name:
 		other = frappe.get_doc("Workflow", name)
-		if other.workflow_name != WORKFLOW_NAME:
+		if other.workflow_name != workflow_name:
 			other.is_active = 0
 			other.save()
 			name = None
 	doc = frappe.get_doc("Workflow", name) if name else frappe.new_doc("Workflow")
 	desired = {
-		"workflow_name": WORKFLOW_NAME,
-		"document_type": "Sales Order",
-		"workflow_state_field": "workflow_state",
+		"workflow_name": workflow_name,
+		"document_type": doctype,
+		"workflow_state_field": workflow_state_field,
 		"is_active": 1,
 		"send_email_alert": 0,
 		"enable_action_confirmation": 0,
@@ -151,33 +319,80 @@ def ensure_sales_order_workflow():
 		}
 		for row in doc.get("states") or []
 	]
-	if current_states != WORKFLOW_STATES:
+	if current_states != states:
 		doc.set("states", [])
-		for state in WORKFLOW_STATES:
+		for state in states:
 			doc.append("states", state)
 		changed = True
 	current_transitions = [
-		(row.state, row.action, row.next_state, row.allowed, int(row.allow_self_approval or 0))
+		(
+			row.state,
+			row.action,
+			row.next_state,
+			row.allowed,
+			int(row.allow_self_approval or 0),
+			(row.condition or "").strip(),
+		)
 		for row in doc.get("transitions") or []
 	]
-	desired_transitions = [tuple(row) for row in WORKFLOW_TRANSITIONS]
+	desired_transitions = [
+		(
+			state,
+			action,
+			next_state,
+			allowed,
+			int(allow_self),
+			(condition or "").strip(),
+		)
+		for state, action, next_state, allowed, allow_self, condition in transitions
+	]
 	if current_transitions != desired_transitions:
 		doc.set("transitions", [])
-		for state, action, next_state, allowed, allow_self in WORKFLOW_TRANSITIONS:
-			doc.append(
-				"transitions",
-				{
-					"state": state,
-					"action": action,
-					"next_state": next_state,
-					"allowed": allowed,
-					"allow_self_approval": allow_self,
-				},
-			)
+		for state, action, next_state, allowed, allow_self, condition in transitions:
+			row = {
+				"state": state,
+				"action": action,
+				"next_state": next_state,
+				"allowed": allowed,
+				"allow_self_approval": allow_self,
+			}
+			if condition:
+				row["condition"] = condition
+			doc.append("transitions", row)
 		changed = True
 	if changed or doc.is_new():
 		doc.save()
 	return doc
+
+
+def ensure_sales_order_workflow():
+	return _ensure_workflow(
+		WORKFLOW_NAME,
+		"Sales Order",
+		WORKFLOW_STATES,
+		WORKFLOW_ACTIONS,
+		WORKFLOW_TRANSITIONS,
+	)
+
+
+def ensure_sales_invoice_workflow():
+	return _ensure_workflow(
+		SALES_INVOICE_WORKFLOW_NAME,
+		"Sales Invoice",
+		SALES_INVOICE_WORKFLOW_STATES,
+		SALES_INVOICE_WORKFLOW_ACTIONS,
+		SALES_INVOICE_WORKFLOW_TRANSITIONS,
+	)
+
+
+def ensure_stock_reconciliation_workflow():
+	return _ensure_workflow(
+		STOCK_RECONCILIATION_WORKFLOW_NAME,
+		"Stock Reconciliation",
+		STOCK_RECONCILIATION_WORKFLOW_STATES,
+		STOCK_RECONCILIATION_WORKFLOW_ACTIONS,
+		STOCK_RECONCILIATION_WORKFLOW_TRANSITIONS,
+	)
 
 
 def ensure_settings():
@@ -191,6 +406,19 @@ def ensure_settings():
 			changed = True
 	if changed:
 		doc.save()
+
+
+def ensure_credit_controller():
+	"""Izinkan Sales Manager meloloskan order yang sudah dieskalasi via Workflow (override native ERPNext)."""
+	if not frappe.db.exists("DocType", "Accounts Settings") or not frappe.db.exists(
+		"Role", "Sales Manager"
+	):
+		return None
+	doc = frappe.get_single("Accounts Settings")
+	if doc.get("credit_controller") != "Sales Manager":
+		doc.credit_controller = "Sales Manager"
+		doc.save()
+	return doc
 
 
 def ensure_oauth_client():

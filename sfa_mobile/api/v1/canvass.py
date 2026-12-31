@@ -2,6 +2,7 @@ import json
 
 import frappe
 from frappe import _
+from frappe.model.workflow import apply_workflow as apply_workflow_transition
 from frappe.utils import add_days, cint, flt, getdate, now_datetime, nowdate
 
 from sfa_mobile.api.v1 import billing as billing_api
@@ -546,12 +547,17 @@ def invoice(
 
 
 def _returned_qty_map(original_name):
-	returns = frappe.get_all(
+	rows = frappe.get_all(
 		"Sales Invoice",
-		filters={"return_against": original_name, "docstatus": 1, "is_return": 1},
-		pluck="name",
+		filters={
+			"return_against": original_name,
+			"docstatus": ["in", [0, 1]],
+			"is_return": 1,
+		},
+		fields=["name", "workflow_state"],
 		limit=100,
 	)
+	returns = [row.name for row in rows if row.get("workflow_state") != "Ditolak"]
 	if not returns:
 		return {}
 	result = {}
@@ -720,7 +726,8 @@ def create_return(
 			}
 		)
 		doc.insert()
-		doc.submit()
+		doc = apply_workflow_transition(doc, "Ajukan Retur")
+		doc.reload()
 	except frappe.DuplicateEntryError:
 		existing = find_invoice_by_uuid(uuid)
 		if existing:

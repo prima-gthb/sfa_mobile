@@ -677,3 +677,174 @@ Rollback:
 - File foto privat yang sudah diunggah tetap ada di `private/files` (tidak dihapus rollback); antrean
   offline di HP tetap tersimpan. Rollback Flutter tidak disarankan tanpa sinkron antrean lebih dulu karena
   validasi server Tahap 3 menolak data tanpa foto/akurasi/time yang sesuai.
+
+## Pengerasan anti-fraud — Tahap 4 (selesai): order, piutang, retur, stok
+
+Tidak ada perubahan pada core `frappe`/`erpnext`/`hrms` dan tidak ada DocType baru. Semua kontrol
+memakai fitur native (Sales Order/Sales Invoice/Payment Entry/Stock Reconciliation, Workflow dan
+Workflow Transition Condition, Series, Customer Credit Limit, Sales Team, Route Plan, Bank
+Reconciliation Tool) ditambah field kecil pada DocType existing dan dua Script Report.
+
+### 1. Kredit, invoice overdue, dan pisah nota
+- `utils/catalog.py::get_credit_status` kini menghitung `overdue`, `overdue_count`, `overdue_amount`,
+  dan `overdue_invoices` dari Sales Invoice submitted `outstanding_amount > 0` dengan `due_date < hari
+  ini` (`is_return=0`). Outstanding tetap memakai `get_customer_outstanding` native ERPNext yang sudah
+  memasukkan Sales Order submitted terbuka.
+- `utils/order_guard.py` (baru) mengevaluasi risiko setiap Sales Order pada `validate`:
+  - batas kredit (termasuk open SO + draft customer yang sama dalam jendela pendek),
+  - invoice overdue,
+  - **pisah nota**: beberapa Sales Order customer/company yang sama dalam
+    `split_invoice_window_hours` (default 24); nilai gabungan dibandingkan dengan
+    `split_invoice_threshold_amount` (0 = memakai Credit Limit customer) dan dihitung sebagai
+    `custom_sfa_split_invoice_total`/`custom_sfa_split_invoice_count`.
+  - `credit_limit_action=Block` menolak order melebihi limit; `overdue_invoice_action=Block` menolak
+    order bila ada invoice overdue. Mode `Warn` menyimpan order tetapi menandai
+    `custom_sfa_credit_flag`/`custom_sfa_split_invoice_flag`/`custom_sfa_requires_escalation` dan
+    `custom_sfa_escalation_reason`.
+  - Risiko dihitung ulang saat `workflow_action` (`Ajukan`, `Setujui`) dan `before_submit`, sehingga
+    invoice overdue/limit baru tetap memblokir persetujuan.
+- Workflow `SFA Sales Order Approval` ditambah state `Menunggu Persetujuan Eskalasi`. Transisi
+  `Draf → Ajukan` memakai **Workflow Transition Condition**:
+  - normal (`not doc.custom_sfa_requires_escalation`) → `Menunggu Persetujuan`,
+  - eskalasi (`doc.custom_sfa_requires_escalation`) → `Menunggu Persetujuan Eskalasi`.
+  Kedua state disetujui Sales Manager di Desk; mobile tetap tidak dapat `Setujui`/`Tolak` (auth hook
+  Tahap 2 + filter `_workflow_actions`).
+- Agar persetujuan eskalasi dapat di-submit tanpa mengubah core, `setup.py::ensure_credit_controller`
+  mengatur `Accounts Settings.credit_controller = "Sales Manager"` (mekanisme override native
+  ERPNext). Pengguna tanpa role itu tetap ditolak `check_credit_limit`; `order_guard` tetap menolak
+  lebih dulu bila `credit_limit_action=Block`.
+- Field baru Sales Order (read-only, diisi server; diperlukan karena tidak ada field native untuk
+  flag/ alasan eskalasi dan nilai gabungan pisah nota): `custom_sfa_credit_flag`,
+  `custom_sfa_split_invoice_flag`, `custom_sfa_split_invoice_total`,
+  `custom_sfa_split_invoice_count`, `custom_sfa_requires_escalation`,
+  `custom_sfa_escalation_reason`.
+- Warning API baru: `overdue_invoice` dan `split_invoice_detected` (selain `credit_limit_exceeded` dan
+  `insufficient_stock`); `order.credit_status` mengembalikan `overdue_invoice_action` dan daftar
+  invoice overdue.
+
+### 2. Retur memakai Workflow
+- Workflow baru `SFA Sales Invoice Return Approval` (state field `workflow_state` otomatis dibuat
+  Workflow): `Draf → Menunggu Supervisor → Disetujui Supervisor → Diterima Gudang` (docstatus 1),
+  dengan `Ditolak` dan `Perbaiki Retur`. State `Selesai` (docstatus 1) adalah state pertama untuk
+  invoice penjualan biasa yang di-submit langsung, sehingga alur canvass normal tidak berubah.
+- `canvass.create_return` kini membuat Sales Invoice retur **draft** lalu menjalankan transisi
+  `Ajukan Retur` → `Menunggu Supervisor`; belum mengurangi stok/mengurangi piutang. Sales Manager
+  menyetujui di Desk (`Setujui Retur`), lalu Stock User/Stock Manager menjalankan `Terima Barang`
+  yang men-submit nota kredit dan mengembalikan barang ke gudang kendaraan.
+- `sales_invoice_before_submit` menolak submit Sales Invoice retur (canvass maupun retur SFA lain) kecuali `workflow_state = Diterima
+  Gudang` dan user ber-role gudang; role gudang dibatasi hanya memproses retur (tidak boleh membuat/
+  mengubah Sales Invoice biasa). `validate_canvass_sales_invoice` mengizinkan role workflow memproses
+  retur pada sesi `Open`/`Closed`, dan tetap menolak sesi `Reconciled`/`Cancelled`.
+- `_returned_qty_map` menghitung retur draft + submitted kecuali state `Ditolak`, sehingga retur
+  pending mengunci qty yang sudah diajukan. `session_detail` menambahkan `pending_returns`;
+  `session_reconcile` tetap menolak draft Sales Invoice (termasuk retur pending).
+- Custom DocPerm ditambah untuk role workflow: `Stock User`/`Stock Manager` read/write/submit Sales
+  Invoice dan read Account; `Sales Manager` write Sales Invoice + read Account (approval ERPNext
+  memerlukan validasi akun), dengan guard di `events.py` agar Sales Manager hanya memproses retur
+  canvass.
+
+### 3. Penagihan: nomor bukti server dan setoran harian
+- Field baru Payment Entry `custom_sfa_receipt_no` (Data unique, read-only, no_copy) diisi server
+  oleh `utils/billing_guard.py::ensure_receipt_number` pada insert: `SFA-RCPT-YYYYMMDD-######` untuk
+  Receive dan `SFA-RFND-YYYYMMDD-######` untuk Pay, memakai series native `tabSeries` (`getseries`).
+  Nilai dari klien diabaikan/ditimpa; perubahan pada dokumen existing dikembalikan ke nilai server.
+- `billing.PAYMENT_FIELDS` dan `canvass.PAYMENT_BRIEF_FIELDS` mengembalikan `custom_sfa_receipt_no`
+  pada `payment_draft`, `payment_draft_list`, `payment_draft_detail`, `canvass.payment`, dan sync push.
+- Script Report baru **`SFA Daily Deposit`** (Accounts User/Sales Manager/System Manager): rekap sesi
+  canvass `Closed`/`Reconciled` per tanggal, kas seharusnya, setoran, selisih, dan rincian setoran
+  (mode, nominal, referensi). Accounts mencocokkan setoran harian dengan mutasi bank melalui
+  **Bank Reconciliation Tool** native ERPNext pada akun bank/ Payment Entry terkait; laporan menjadi
+  daftar kontrol harian sebelum rekonsiliasi.
+
+### 4. Stok: Stock Reconciliation blind count + approval
+- Workflow baru `SFA Stock Reconciliation Approval`: `Draft Hitung → Menunggu Persetujuan →
+  Disetujui` (docstatus 1) / `Ditolak` / `Perbaiki Hitung`. `before_submit` menolak submit selain
+  state `Disetujui` oleh Stock Manager/System Manager (Administrator tetap untuk fixture), dan
+  mengisi `custom_sfa_approved_by`/`custom_sfa_approved_at`.
+- Field baru Stock Reconciliation (diperlukan untuk blind count/idempotensi/approval yang tidak ada
+  di native): `custom_sfa_blind_count` (default 1), `custom_sfa_blind_count_uuid` (unique),
+  `custom_sfa_approved_by`, `custom_sfa_approved_at`.
+- API khusus Desk (`sfa_mobile.api.v1.stock_count`, ditolak untuk token mobile):
+  - `blind_count_template(company, warehouse, search/item_group)` mengembalikan daftar item aktif
+    **tanpa qty sistem** (`system_qty_hidden=true`).
+  - `create_blind_count(uuid, company, warehouse, items, posting_date, remarks)` membuat Stock
+    Reconciliation draft (idempotent UUID; payload berbeda → `conflict`), hanya field hitung yang
+    dikembalikan (tanpa `current_qty`/valuation).
+  - `submit_blind_count(name)` menjalankan `Ajukan Hitung`; `review_blind_count(name, action)` hanya
+    Stock Manager/System Manager (`Setujui Hitung`/`Tolak Hitung`). Approval men-submit dokumen dan
+    menyesuaikan Bin ke qty hasil hitung.
+- Custom DocPerm Stock Reconciliation: Stock User create/write/read (tanpa submit), Stock Manager
+  create/write/read/submit.
+- Pengingat berkala: `SFA Settings.stock_count_interval_days` (default 30; 0 = mati) dan task harian
+  `sfa_mobile.tasks.ensure_periodic_stock_count_reminders` membuat ToDo untuk gudang berstok yang
+  belum memiliki Stock Reconciliation submitted dalam interval (tanpa duplikat ToDo terbuka).
+
+### 5. Offboarding sales (Desk)
+- `utils/offboarding.py` + `api/v1/offboarding.py` (`preview`, `execute`) hanya untuk role System
+  Manager di Desk; path ditolak untuk token mobile (`is_mobile_desk_only_path`). Langkah idempotent:
+  1. Validasi user target (bukan Administrator/diri sendiri) dan user pengganti aktif yang terhubung
+     Employee + Sales Person.
+  2. Susun daftar konfirmasi piutang per toko (`receivables_by_customer`): Sales Invoice submitted
+     outstanding > 0 milik Sales Person lama (atau customer miliknya), termasuk total overdue.
+  3. Alihkan `Customer.custom_sfa_sales_person` dan baris `Sales Team` customer ke Sales Person
+     pengganti; alihkan `Route Plan` (`sales_person` dan `user`) yang belum Cancelled.
+  4. Cabut token mobile (`revoke_mobile_tokens`), tandai `SFA Device` aktif/pending `Revoked`,
+     nonaktifkan User, dan `clear_sessions`.
+  5. Tambahkan komentar audit pada User; panggilan ulang mengembalikan `already_done=true` tanpa
+     memindahkan ulang.
+- Script Report baru **`SFA Receivable Confirmation`** (Sales Manager/Accounts User/System Manager)
+  dengan filter Sales Person + Company untuk lembar konfirmasi piutang per outlet saat serah terima.
+- Kedua Script Report didaftarkan ke Workspace/Sidebar `SFA Mobile` (card Laporan SFA).
+- `SFA Settings` baru: `overdue_invoice_action` (default `Warn`), `split_invoice_window_hours`
+  (default 24), `split_invoice_threshold_amount` (default 0),
+  `stock_count_interval_days` (default 30); semuanya diekspos aman di `auth.app_config` kecuali
+  interval tidak diwajibkan di Flutter.
+
+Test backend baru (`sfa_mobile/tests/test_stage4_antifraud.py`, 4 test):
+- Positif: order pertama normal → `Menunggu Persetujuan`; order kedua dalam jendela yang sama
+  menghitung open SO + draft, memicu `credit_limit_exceeded` + `split_invoice_detected`, flag
+  eskalasi, dan transisi ke `Menunggu Persetujuan Eskalasi` lalu disetujui Sales Manager; invoice
+  overdue memberi warning/eskalasi; re-check approval memblokir saat overdue baru muncul (mode
+  Block) lalu lolos setelah mode Warn; nomor bukti pembayaran Receive unik untuk tiap draft, replay
+  UUID mengembalikan nomor sama, nomor palsu dari klien ditimpa nomor server dan perubahan nomor
+  diabaikan; laporan setoran harian menampilkan sesi/deposit; blind count template tidak memuat qty
+  sistem, count draft tidak mengubah Bin, approval Stock Manager mengubah Bin ke hasil hitung, reject
+  tidak mengubah Bin, reminder membuat ToDo; offboarding menonaktifkan user, mencabut token,
+  me-revoke device, memindahkan Customer/Sales Team/Route Plan, menampilkan daftar piutang, dan
+  idempotent.
+- Negatif: `credit_limit_action=Block` menolak order tanpa membuat dokumen; `overdue_invoice_action=Block`
+  menolak order; persetujuan manager ditolak saat risiko baru terdeteksi; submit langsung Stock
+  Reconciliation blind count ditolak sebelum disetujui; Stock User tidak dapat `review_blind_count`;
+  Sales Manager tidak dapat memanggil offboarding; offboarding tanpa pengganti atau target
+  Administrator ditolak tanpa menonaktifkan user; endpoint `stock_count.*`/`offboarding.*` ditandai
+  khusus Desk dan mutasi `/api/resource/Stock Reconciliation` diblokir untuk token mobile.
+- Test lama disesuaikan: `test_canvass.py` menjalankan alur retur baru (draft → Setujui Retur →
+  Terima Barang), menguji larangan submit/self-approve, dan memeriksa nomor bukti pembayaran;
+  `TestOrderApi` membersihkan Sales Order antar method agar deteksi pisah nota terisolasi.
+
+`bench migrate`:
+1. Backup site (`bench --site <site> backup --with-files`).
+2. Deploy kode lalu `bench --site <site> migrate` — menambah field baru, tiga Workflow (Sales Order
+   diperbarui, Sales Invoice retur, Stock Reconciliation) beserta state/action/transition condition,
+   dua Script Report, link Workspace/Sidebar, Custom DocPerm, default `SFA Settings` baru, dan
+   `Accounts Settings.credit_controller = Sales Manager`. `after_migrate` idempotent.
+3. `bench --site <site> clear-cache` lalu restart web/worker/RQ. Deploy Flutter Tahap 4 bersamaan
+   karena aplikasi lama belum menampilkan status retur draft/escalation dan nomor bukti pembayaran.
+4. Verifikasi: `Workflow` aktif untuk Sales Order, Sales Invoice, Stock Reconciliation; `SFA Settings`
+   berisi 4 setting baru; `Accounts Settings.credit_controller` = `Sales Manager`.
+5. Operasional: Sales Manager memproses retur dan eskalasi order di Desk; Stock User membuat hitung
+   blind count via API/Desk dan Stock Manager menyetujui; Accounts memakai laporan `SFA Daily Deposit`
+   + Bank Reconciliation Tool; System Manager menjalankan offboarding lewat Desk/console:
+   `bench --site <site> execute sfa_mobile.api.v1.offboarding.preview --kwargs '{"user":"..."}'` dan
+   `bench --site <site> execute sfa_mobile.api.v1.offboarding.execute --kwargs '{"user":"...","replacement_user":"...","reason":"..."}'`.
+
+Rollback:
+- `git revert <commit-tahap-fraud-4>` lalu deploy ulang dan `bench --site <site> migrate`. Nonaktifkan
+  Workflow baru via Desk bila perlu sebelum revert; hapus Script Report baru bila masih ada. Kolom
+  custom field baru tidak berbahaya bila ditinggalkan; hapus Custom Field terkait lewat Desk lalu
+  `bench --site <site> migrate` bila ingin bersih. Kembalikan `Accounts Settings.credit_controller`
+  ke nilai sebelumnya bila tidak diinginkan.
+- Antrean offline di HP tetap aman; tetapi retur yang sudah dibuat sebagai draft Workflow pada server
+  perlu diproses/dibatalkan sebelum rollback kode karena kode lama langsung submit retur. Nomor bukti
+  pembayaran yang sudah terbit tetap unik di `tabSeries`; rollback tidak menghapus dokumen Payment
+  Entry. Backup site sebelum migrate wajib untuk rollback penuh bila diperlukan.
