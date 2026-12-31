@@ -3,9 +3,46 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, flt, now_datetime, nowdate
 
+OPEN_LOCKED_FIELDS = (
+	"uuid",
+	"session_date",
+	"sales_person",
+	"employee",
+	"user",
+	"company",
+	"vehicle_warehouse",
+	"opening_cash",
+	"opened_at",
+)
+
 
 class CanvassSession(Document):
+	def _server_action(self):
+		return getattr(frappe.flags, "sfa_canvass_session_action", None)
+
+	def before_insert(self):
+		if self._server_action() != "open":
+			frappe.throw(
+				_("Canvass Session hanya dapat dibuat melalui server."), frappe.PermissionError
+			)
+		if self.status and self.status != "Open":
+			frappe.throw(
+				_("Sesi canvass baru harus berstatus Open."), frappe.ValidationError
+			)
+		self.status = "Open"
+		self.opened_at = now_datetime()
+		self.deposited_amount = 0
+		self.reconciled_by = None
+		self.reconciled_at = None
+
 	def validate(self):
+		action = self._server_action()
+		before = self._doc_before_save
+		if before is None:
+			self._validate_new(action)
+		else:
+			self._validate_update(before, action)
+
 		if not self.session_date:
 			self.session_date = nowdate()
 		if not self.opened_at and self.status == "Open":
@@ -50,4 +87,68 @@ class CanvassSession(Document):
 					deposit_total, flt(self.deposited_amount)
 				),
 				frappe.ValidationError,
+			)
+
+	def _validate_new(self, action):
+		if action != "open":
+			frappe.throw(
+				_("Canvass Session hanya dapat dibuat melalui server."), frappe.PermissionError
+			)
+		if self.status != "Open":
+			frappe.throw(_("Sesi canvass baru harus berstatus Open."), frappe.ValidationError)
+		if self.deposited_amount or self.get("deposits"):
+			frappe.throw(
+				_("Setoran hanya dapat diisi saat menutup sesi canvass."), frappe.ValidationError
+			)
+		if self.reconciled_by or self.reconciled_at:
+			frappe.throw(_("Rekonsiliasi belum dapat diisi."), frappe.ValidationError)
+		if frappe.session.user != "Administrator" and "Canvasser" not in frappe.get_roles():
+			frappe.throw(_("Hanya Canvasser yang dapat membuka sesi canvass."), frappe.PermissionError)
+
+	def _validate_update(self, before, action):
+		if action not in ("close", "reconcile"):
+			frappe.throw(
+				_("Canvass Session hanya dapat diubah melalui server."), frappe.PermissionError
+			)
+		for field in OPEN_LOCKED_FIELDS:
+			if self.get(field) != before.get(field):
+				frappe.throw(
+					_("Field {0} tidak dapat diubah melalui REST.").format(field),
+					frappe.ValidationError,
+				)
+		if action == "close":
+			if before.status != "Open" or self.status != "Closed":
+				frappe.throw(
+					_("Transisi penutupan harus dari Open ke Closed."), frappe.ValidationError
+				)
+			if frappe.session.user != "Administrator":
+				if "Canvasser" not in frappe.get_roles():
+					frappe.throw(_("Hanya Canvasser yang dapat menutup sesi."), frappe.PermissionError)
+				if self.user != frappe.session.user:
+					frappe.throw(_("Sesi canvass milik user lain."), frappe.PermissionError)
+			if self.reconciled_by != before.reconciled_by or self.reconciled_at != before.reconciled_at:
+				frappe.throw(_("Rekonsiliasi hanya diisi melalui aksi rekonsiliasi."), frappe.ValidationError)
+			return
+		if before.status != "Closed" or self.status != "Reconciled":
+			frappe.throw(
+				_("Transisi rekonsiliasi harus dari Closed ke Reconciled."), frappe.ValidationError
+			)
+		if frappe.session.user != "Administrator":
+			if "Accounts User" not in frappe.get_roles():
+				frappe.throw(_("Hanya Accounts User yang dapat merekonsiliasi sesi."), frappe.PermissionError)
+		if frappe.session.user in (self.user, self.owner):
+			frappe.throw(
+				_("Pembuat sesi canvass tidak dapat merekonsiliasi sesinya sendiri."),
+				frappe.PermissionError,
+			)
+		if (
+			flt(self.deposited_amount) != flt(before.deposited_amount)
+			or len(self.get("deposits") or []) != len(before.get("deposits") or [])
+			or any(
+				row.amount != prev.amount or row.mode_of_payment != prev.mode_of_payment
+				for row, prev in zip(self.get("deposits") or [], before.get("deposits") or [])
+			)
+		):
+			frappe.throw(
+				_("Setoran tidak dapat diubah saat rekonsiliasi."), frappe.ValidationError
 			)

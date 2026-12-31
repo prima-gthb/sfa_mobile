@@ -219,7 +219,15 @@ def compute_session_totals(session_doc):
 	payments = frappe.get_all(
 		"Payment Entry",
 		filters={"custom_sfa_canvass_session": session_doc.name, "docstatus": 1},
-		fields=["name", "base_received_amount", "received_amount", "mode_of_payment", "payment_type"],
+		fields=[
+			"name",
+			"base_paid_amount",
+			"paid_amount",
+			"base_received_amount",
+			"received_amount",
+			"mode_of_payment",
+			"payment_type",
+		],
 		limit=1000,
 	)
 	mode_names = {row.mode_of_payment for row in payments if row.mode_of_payment}
@@ -235,12 +243,16 @@ def compute_session_totals(session_doc):
 	total_collected = 0.0
 	cash_collected = 0.0
 	for row in payments:
-		amount = flt(row.base_received_amount or row.received_amount)
+		if row.payment_type == "Pay":
+			amount = flt(row.base_paid_amount or row.paid_amount or row.base_received_amount or row.received_amount)
+		else:
+			amount = flt(row.base_received_amount or row.received_amount or row.base_paid_amount or row.paid_amount)
 		sign = -1.0 if row.payment_type == "Pay" else 1.0
 		total_collected += amount * sign
 		if mode_types.get(row.mode_of_payment) == "Cash" or row.mode_of_payment == "Cash":
 			cash_collected += amount * sign
-	cash_expected = flt(session_doc.opening_cash) + cash_collected - total_returns
+	# Retur nota kredit hanya mengurangi piutang; kas hanya berkurang lewat Payment Entry Pay nyata.
+	cash_expected = flt(session_doc.opening_cash) + cash_collected
 	deposited = flt(session_doc.deposited_amount)
 	variance = cash_expected - deposited if session_doc.status in ("Closed", "Reconciled") else 0.0
 	return {
@@ -800,9 +812,10 @@ def validate_canvass_payment_entry(doc, method=None):
 		and session.user != user
 	):
 		frappe.throw(_("Sesi canvass milik user lain."), frappe.PermissionError)
-	if doc.get("payment_type") != "Receive" or doc.get("party_type") != "Customer":
+	payment_type = doc.get("payment_type")
+	if payment_type not in ("Receive", "Pay") or doc.get("party_type") != "Customer":
 		frappe.throw(
-			_("Payment Entry canvass harus Receive dari Customer."), frappe.ValidationError
+			_("Payment Entry canvass harus Receive/Pay dari Customer."), frappe.ValidationError
 		)
 	references = doc.get("references") or []
 	if not references:
@@ -816,7 +829,7 @@ def validate_canvass_payment_entry(doc, method=None):
 		inv = frappe.db.get_value(
 			"Sales Invoice",
 			row.reference_name,
-			["name", "customer", "custom_sfa_canvass_session", "docstatus"],
+			["name", "customer", "custom_sfa_canvass_session", "docstatus", "is_return"],
 			as_dict=True,
 		)
 		if not inv or inv.docstatus != 1 or inv.custom_sfa_canvass_session != session_name:
@@ -826,6 +839,16 @@ def validate_canvass_payment_entry(doc, method=None):
 			)
 		if inv.customer != doc.party:
 			frappe.throw(_("Customer referensi tidak sama dengan party."), frappe.ValidationError)
+		if payment_type == "Receive" and cint(inv.is_return):
+			frappe.throw(
+				_("Payment Entry Receive tidak boleh merujuk Sales Invoice retur."),
+				frappe.ValidationError,
+			)
+		if payment_type == "Pay" and not cint(inv.is_return):
+			frappe.throw(
+				_("Payment Entry Pay canvass hanya boleh merujuk Sales Invoice retur sesi ini."),
+				frappe.ValidationError,
+			)
 	if doc.get("custom_sfa_sales_person") and doc.custom_sfa_sales_person != session.sales_person:
 		frappe.throw(_("Sales Person tidak sesuai dengan sesi canvass."), frappe.ValidationError)
 

@@ -10,6 +10,7 @@ from sfa_mobile.api.v1 import outlet as outlet_api
 from sfa_mobile.api.v1 import supervision as supervision_api
 from sfa_mobile.api.v1 import sync as sync_api
 from sfa_mobile.tests.base import SFATestCase, sync_owner_fields
+from sfa_mobile.utils.context import sfa_server_action
 from sfa_mobile.utils.supervision import get_target_amount
 
 DAYS = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"]
@@ -451,7 +452,8 @@ class SFAStage4TestCase(SFATestCase):
 				"no_order_reason": no_order_reason,
 			}
 		)
-		doc.insert()
+		with sfa_server_action("store_visit", "fixture"):
+			doc.insert()
 		return doc.name
 
 	@classmethod

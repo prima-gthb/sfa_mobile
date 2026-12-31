@@ -1,3 +1,5 @@
+from contextlib import contextmanager
+
 import frappe
 from frappe import _
 
@@ -91,6 +93,18 @@ def get_user_context(require_employee=False, require_sales_person=False):
 		"companies": user_permission_docs("Company", user),
 		"allowed_sales_persons": user_permission_docs("Sales Person", user),
 	}
+
+
+@contextmanager
+def sfa_server_action(scope, action):
+    """Penanda internal agar mutasi hanya diterima dari endpoint server, bukan REST langsung."""
+    flag = f"sfa_{scope}_action"
+    previous = getattr(frappe.flags, flag, None)
+    setattr(frappe.flags, flag, action)
+    try:
+        yield
+    finally:
+        setattr(frappe.flags, flag, previous)
 
 
 def require_roles(roles):

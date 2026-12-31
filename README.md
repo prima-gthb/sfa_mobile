@@ -414,3 +414,71 @@ Tidak ada DocType, custom field, atau API baru.
   pada core Frappe/ERPNext/HRMS.
 
 Validasi Tahap 6: **69 test backend `sfa_mobile` lulus**; core `frappe`/`erpnext`/`hrms` tetap bersih.
+
+## Pengerasan anti-fraud — Tahap 1 (selesai): kas canvass, Canvass Session, Store Visit
+
+Tidak ada DocType, custom field, Workflow, atau fixture baru. Semua kontrol ditanam di server
+(DocType controller + API + hook) dan tetap berlaku untuk REST API bawaan (`frappe.client`).
+
+Perubahan server:
+- `utils/context.py`: helper internal `sfa_server_action(scope, action)` memasang flag sementara
+  `frappe.flags.sfa_<scope>_action` hanya dari endpoint server. Client REST tidak dapat mengisi flag
+  ini, sehingga mutasi langsung lewat Document API/REST dapat ditolak.
+- `utils/canvass.py`:
+  - `compute_session_totals` menghitung Payment Entry `Receive`/`Pay` berdasarkan `payment_type`
+    dan akun kas (`base_paid_amount`/`base_received_amount`). `Pay` mengurangi `cash_collected`;
+    `cash_expected = opening_cash + cash_collected`. **Retur nota kredit tidak lagi mengurangi kas**;
+    retur hanya mengurangi piutang (`total_returns`).
+  - `validate_canvass_payment_entry`: Payment Entry canvass harus `Receive`/`Pay` dari Customer;
+    `Receive` ditolak untuk Sales Invoice retur; `Pay` hanya boleh merujuk Sales Invoice retur
+    milik sesi/customer yang sama. Jadi kas hanya turun bila ada pengembalian uang nyata.
+- `doctype/canvass_session/canvass_session.py`: `before_insert` hanya mengizinkan sesi `Open`
+  lewat aksi server `open`; `validate` membedakan insert/update, mengunci field identitas sesi
+  (`OPEN_LOCKED_FIELDS`), membatasi transisi Open → Closed (`close`, Canvasser pemilik) dan
+  Closed → Reconciled (`reconcile`, Accounts User), serta menolak pembuat sesi merekonsiliasi
+  sesinya sendiri. `deposited_amount`/`deposits` tidak boleh berubah saat rekonsiliasi.
+- `api/v1/canvass.py`: `session_open`/`session_close`/`session_reconcile` dibungkus
+  `sfa_server_action(...)`; `session_reconcile` menolak user yang sama dengan pembuat sesi.
+- `doctype/store_visit/store_visit.py`: Store Visit hanya dapat dibuat/diubah lewat server
+  (`checkin`/`checkout`); `before_insert` memaksa status `Checked In`, waktu check-in server,
+  user/sales person/employee dari konteks login, serta mengosongkan field check-out/outcome.
+  `validate` menolak insert/update langsung dan seluruh `IMMUTABLE_FIELDS` (identitas, waktu,
+  koordinat, foto, jarak, device, mock/GPS) terkunci. Check-out memvalidasi outcome:
+  `has_order` wajib didukung Sales Order yang tertaut ke kunjungan ini (customer/sales person/
+  docstatus cocok); tanpa order, `no_order_reason` mengikuti setting. Sales Invoice tertaut
+  divalidasi customer/sales person/docstatus.
+- `api/v1/visit.py`: `checkin`/`checkout` dibungkus flag aksi server; check-out menurunkan outcome
+  dari Sales Order tertaut (`custom_sfa_store_visit`) dan menolak `has_order=1` tanpa Sales Order
+  tertaut. `has_order`, `sales_order`, `no_order_reason/notes` diisi server; klien tidak dapat
+  mengubah hasil kunjungan lewat payload.
+- `tests/test_billing_supervision.py`: fixture `_make_visit` memakai aksi internal `fixture`
+  agar data uji lama tetap dapat disiapkan (tidak dapat dipanggil lewat REST).
+
+Test baru/diperbarui:
+- `test_canvass.py`: `test_return_totals_and_stock` diperbarui (nota kredit 10.000 tidak mengurangi
+  kas; kas tetap 50.000, setoran 50.000). `test_refund_pay_payment_entry_reduces_cash_only_with_real_refund`
+  — Payment Entry `Pay` nyata (dari `get_payment_entry` atas Sales Invoice retur) menurunkan kas
+  menjadi 40.000; `Pay` atas invoice biasa ditolak; `Receive` atas nota kredit ditolak; API payment
+  canvass tidak menerima invoice retur. `test_session_direct_rest_mutations_blocked` — insert
+  langsung, `frappe.client.set_value` (status/kas), `doc.save()` langsung, dan Canvasser/Accounts
+  yang mencoba menutup sesi lewat API ditolak; pembuat sesi yang punya role Accounts User tetap
+  ditolak saat merekonsiliasi sendiri. Test positif: open/close/reconcile dengan role yang benar
+  tetap lulus (`test_payment_close_reconcile_and_cash_match`, `test_session_open...`).
+- `test_visit_api.py`: `test_direct_store_visit_mutations_blocked` — insert langsung berstatus
+  `Completed` ditolak, `set_value` status/has_order dan `doc.save()` langsung ditolak.
+  `test_checkout_outcome_is_server_derived` — `has_order=1` tanpa Sales Order ditolak; Sales Order
+  tertaut mengisi `has_order=1`/`sales_order` otomatis; Sales Order milik kunjungan lain ditolak.
+  Test positif check-in/check-out normal tetap lulus.
+
+Validasi Tahap 7: seluruh **73 test backend `sfa_mobile` lulus** (9 modul, termasuk 9 test canvass
+dan 7 test visit). `flutter analyze` bersih; **116 test Flutter lulus** (tanpa perubahan kode Flutter
+pada tahap ini).
+
+`bench migrate`: tidak ada perubahan DocType JSON, custom field, fixture, atau schema, sehingga
+tidak ada migrasi data yang diperlukan. Jalankan `bench --site <site> migrate` bila ingin memastikan
+hook/controller terbaru termuat (aman, idempotent; tidak membuat dokumen baru).
+
+Rollback: `git revert <commit-tahap-fraud-1>` lalu restart proses web/worker sesuai prosedur site; tidak
+ada data yang perlu dikembalikan karena tidak ada migrasi schema/data. Antrean offline lama tetap
+tersimpan di perangkat; setelah rollback perilaku lama kembali (termasuk bug kas retur yang dikunci
+test lama), jadi rollback sebaiknya hanya untuk darurat.

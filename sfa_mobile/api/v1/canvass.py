@@ -36,7 +36,7 @@ from sfa_mobile.utils.catalog import (
 	get_allowed_warehouses,
 	get_stock_for_items,
 )
-from sfa_mobile.utils.context import check_customer_scope, require_roles
+from sfa_mobile.utils.context import check_customer_scope, require_roles, sfa_server_action
 from sfa_mobile.utils.dates import parse_client_datetime
 from sfa_mobile.utils.response import conflict, exists, success
 from sfa_mobile.utils.supervision import allowed_sales_person_names
@@ -236,7 +236,8 @@ def session_open(uuid=None, vehicle_warehouse=None, opening_cash=0, session_date
 				"notes": notes,
 			}
 		)
-		doc.insert()
+		with sfa_server_action("canvass_session", "open"):
+			doc.insert()
 	except frappe.DuplicateEntryError:
 		existing = find_session_by_uuid(uuid)
 		if existing:
@@ -345,7 +346,8 @@ def session_close(name=None, deposited_amount=None, deposits=None, notes=None):
 	doc.closed_at = now_datetime()
 	totals = apply_session_totals(doc)
 	doc.variance_amount = round(totals["cash_expected"] - doc.deposited_amount, 2)
-	doc.save()
+	with sfa_server_action("canvass_session", "close"):
+		doc.save()
 	return success({"session": session_data(doc), "server_time": server_time()})
 
 
@@ -356,6 +358,11 @@ def session_reconcile(name=None, notes=None):
 		frappe.throw(_("Canvass Session tidak ditemukan."), frappe.DoesNotExistError)
 	doc = frappe.get_doc("Canvass Session", name)
 	doc.check_permission("write")
+	if frappe.session.user in (doc.user, doc.owner):
+		frappe.throw(
+			_("Pembuat sesi canvass tidak dapat merekonsiliasi sesinya sendiri."),
+			frappe.PermissionError,
+		)
 	if doc.status != "Closed":
 		frappe.throw(
 			_("Hanya sesi berstatus Closed yang dapat direkonsiliasi (status {0}).").format(doc.status),
@@ -404,7 +411,8 @@ def session_reconcile(name=None, notes=None):
 	doc.reconciled_at = now_datetime()
 	if notes is not None:
 		doc.reconcile_notes = notes
-	doc.save()
+	with sfa_server_action("canvass_session", "reconcile"):
+		doc.save()
 	return success({"session": session_data(doc), "server_time": server_time()})
 
 

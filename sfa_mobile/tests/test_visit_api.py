@@ -9,6 +9,133 @@ from sfa_mobile.tests.base import SFATestCase
 
 
 class TestVisitApi(SFATestCase):
+	def _make_sales_order(self, customer, sales_person, store_visit=None):
+		company_currency = frappe.db.get_value("Company", self.company, "default_currency")
+		delivery_date = add_days(getdate(), 1)
+		doc = frappe.get_doc(
+			{
+				"doctype": "Sales Order",
+				"customer": customer,
+				"company": self.company,
+				"transaction_date": getdate(),
+				"delivery_date": delivery_date,
+				"currency": company_currency,
+				"conversion_rate": 1,
+				"selling_price_list": "Standard Selling",
+				"price_list_currency": company_currency,
+				"plc_conversion_rate": 1,
+				"custom_sfa_sales_person": sales_person,
+				"custom_sfa_store_visit": store_visit,
+				"custom_sfa_uuid": str(uuid.uuid4()),
+				"items": [
+					{
+						"item_code": self.base_item_code,
+						"qty": 1,
+						"uom": "Nos",
+						"conversion_factor": 1,
+						"rate": 1000,
+						"delivery_date": delivery_date,
+					}
+				],
+			}
+		)
+		doc.insert()
+		return doc.name
+
+	def test_direct_store_visit_mutations_blocked(self):
+		from frappe.client import set_value
+
+		frappe.set_user(self.user_sales1)
+		direct = frappe.get_doc(
+			{
+				"doctype": "Store Visit",
+				"uuid": str(uuid.uuid4()),
+				"sales_person": self.sp_sales1,
+				"employee": self.emp_sales1,
+				"user": self.user_sales1,
+				"company": self.company,
+				"customer": self.customer_a1,
+				"status": "Completed",
+				"checkin_latitude": -5.14005,
+				"checkin_longitude": 119.43005,
+				"checkout_latitude": -5.14005,
+				"checkout_longitude": 119.43005,
+			}
+		)
+		with self.assertRaises(frappe.PermissionError):
+			direct.insert()
+
+		visit = visit_api.checkin(
+			uuid=str(uuid.uuid4()),
+			customer=self.customer_a1,
+			latitude=-5.14005,
+			longitude=119.43005,
+			photo="/private/files/selfie.jpg",
+		)["data"]
+		name = visit["name"]
+		with self.assertRaises(frappe.ValidationError):
+			set_value("Store Visit", name, "status", "Completed")
+		with self.assertRaises(frappe.ValidationError):
+			set_value("Store Visit", name, "has_order", 1)
+
+		doc = frappe.get_doc("Store Visit", name)
+		doc.notes = "edit langsung"
+		with self.assertRaises(frappe.ValidationError):
+			doc.save()
+
+	def test_checkout_outcome_is_server_derived(self):
+		frappe.set_user(self.user_sales1)
+		visit = visit_api.checkin(
+			uuid=str(uuid.uuid4()),
+			customer=self.customer_a1,
+			latitude=-5.14005,
+			longitude=119.43005,
+			photo="/private/files/selfie.jpg",
+		)["data"]
+
+		with self.assertRaises(frappe.ValidationError):
+			visit_api.checkout(
+				name=visit["name"],
+				latitude=-5.14005,
+				longitude=119.43005,
+				photo="/private/files/out.jpg",
+				has_order=1,
+			)
+
+		frappe.set_user("Administrator")
+		order_name = self._make_sales_order(
+			self.customer_a1, self.sp_sales1, store_visit=visit["name"]
+		)
+		frappe.set_user(self.user_sales1)
+		checked_out = visit_api.checkout(
+			name=visit["name"],
+			latitude=-5.14005,
+			longitude=119.43005,
+			photo="/private/files/out.jpg",
+			has_order=0,
+		)["data"]
+		self.assertEqual(checked_out["has_order"], 1)
+		self.assertEqual(checked_out["sales_order"], order_name)
+		self.assertIsNone(checked_out["no_order_reason"])
+
+		# SO yang tertaut ke kunjungan lain ditolak.
+		other_visit = visit_api.checkin(
+			uuid=str(uuid.uuid4()),
+			customer=self.customer_a1,
+			latitude=-5.14005,
+			longitude=119.43005,
+			photo="/private/files/selfie2.jpg",
+		)["data"]
+		with self.assertRaises(frappe.ValidationError):
+			visit_api.checkout(
+				name=other_visit["name"],
+				latitude=-5.14005,
+				longitude=119.43005,
+				photo="/private/files/out2.jpg",
+				has_order=1,
+				sales_order=order_name,
+			)
+
 	def test_checkin_idempotent_and_mock_block(self):
 		frappe.set_user(self.user_sales1)
 		uid = str(uuid.uuid4())

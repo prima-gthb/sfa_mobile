@@ -901,12 +901,13 @@ class SFACanvassTestCase(SFATestCase):
 		detail = canvass_api.session_detail(session)["data"]["session"]
 		self.assertAlmostEqual(detail["total_invoiced"], 30000.0, places=2)
 		self.assertAlmostEqual(detail["total_returns"], 10000.0, places=2)
-		self.assertAlmostEqual(detail["cash_expected"], 40000.0, places=2)
+		# Nota kredit tidak mengurangi kas; hanya pengembalian uang nyata (Payment Entry Pay).
+		self.assertAlmostEqual(detail["cash_expected"], 50000.0, places=2)
 		self.assertEqual(detail["return_count"], 1)
 		self.assertEqual(len(detail["invoices"]), 1)
 		self.assertEqual(len(detail["returns"]), 1)
 		frappe.set_user(self.user_canvasser)
-		canvass_api.session_close(name=session, deposited_amount=40000, deposits=[])
+		canvass_api.session_close(name=session, deposited_amount=50000, deposits=[])
 		self.assertRaises(
 			frappe.ValidationError,
 			canvass_api.create_return,
@@ -915,6 +916,139 @@ class SFACanvassTestCase(SFATestCase):
 			items=[{"item_code": self.item_code, "qty": 1, "uom": "Nos"}],
 			session=session,
 		)
+
+	def test_refund_pay_payment_entry_reduces_cash_only_with_real_refund(self):
+		from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
+
+		from sfa_mobile.utils.canvass import validate_canvass_payment_entry
+
+		session = self._open_session(opening_cash=50000)
+		self._load_stock(session, qty=5)
+		invoice = self._invoice(session, qty=3)["data"]["invoice"]
+		return_invoice = canvass_api.create_return(
+			uuid=str(uuid.uuid4()),
+			return_against=invoice["name"],
+			items=[{"item_code": self.item_code, "qty": 1, "uom": "Nos"}],
+			session=session,
+		)["data"]["invoice"]
+
+		frappe.set_user(self.user_canvasser)
+		detail = canvass_api.session_detail(session)["data"]["session"]
+		self.assertAlmostEqual(detail["total_returns"], 10000.0, places=2)
+		self.assertAlmostEqual(detail["cash_expected"], 50000.0, places=2)
+
+		cash_account = frappe.db.get_value(
+			"Mode of Payment Account",
+			{"parent": "Cash", "company": self.company},
+			"default_account",
+		)
+		frappe.set_user(self.user_accounts)
+		pay = get_payment_entry(
+			"Sales Invoice",
+			return_invoice["name"],
+			bank_account=cash_account,
+		)
+		self.assertEqual(pay.payment_type, "Pay")
+		pay.mode_of_payment = "Cash"
+		pay.custom_sfa_canvass_session = session
+		pay.custom_sfa_sales_person = self.sp_canvasser
+		pay.custom_sfa_uuid = str(uuid.uuid4())
+		pay.insert()
+		pay.submit()
+
+		frappe.set_user(self.user_canvasser)
+		detail = canvass_api.session_detail(session)["data"]["session"]
+		self.assertAlmostEqual(detail["total_returns"], 10000.0, places=2)
+		self.assertAlmostEqual(detail["cash_collected"], -10000.0, places=2)
+		self.assertAlmostEqual(detail["cash_expected"], 40000.0, places=2)
+		self.assertEqual(detail["payment_count"], 1)
+
+		# Receive atas nota kredit ditolak.
+		frappe.set_user(self.user_accounts)
+		bad_receive = get_payment_entry(
+			"Sales Invoice",
+			return_invoice["name"],
+			bank_account=cash_account,
+		)
+		bad_receive.payment_type = "Receive"
+		bad_receive.custom_sfa_canvass_session = session
+		bad_receive.custom_sfa_sales_person = self.sp_canvasser
+		bad_receive.custom_sfa_uuid = str(uuid.uuid4())
+		with self.assertRaises(frappe.ValidationError):
+			validate_canvass_payment_entry(bad_receive)
+		# Pay atas invoice penjualan biasa ditolak.
+		bad_pay = get_payment_entry(
+			"Sales Invoice",
+			invoice["name"],
+			bank_account=cash_account,
+		)
+		bad_pay.payment_type = "Pay"
+		bad_pay.custom_sfa_canvass_session = session
+		bad_pay.custom_sfa_sales_person = self.sp_canvasser
+		bad_pay.custom_sfa_uuid = str(uuid.uuid4())
+		with self.assertRaises(frappe.ValidationError):
+			validate_canvass_payment_entry(bad_pay)
+
+		# Retur tidak bisa dibayar lewat API payment canvass.
+		frappe.set_user(self.user_canvasser)
+		with self.assertRaises(frappe.ValidationError):
+			canvass_api.payment(
+				uuid=str(uuid.uuid4()),
+				sales_invoice=return_invoice["name"],
+				amount=10000,
+				mode_of_payment="Cash",
+			)
+		canvass_api.session_close(name=session, deposited_amount=40000, deposits=[])
+
+	def test_session_direct_rest_mutations_blocked(self):
+		from frappe.client import set_value
+
+		session = self._open_session(opening_cash=50000)
+		frappe.set_user(self.user_canvasser)
+		direct = frappe.get_doc(
+			{
+				"doctype": "Canvass Session",
+				"uuid": str(uuid.uuid4()),
+				"session_date": self.today,
+				"sales_person": self.sp_canvasser,
+				"employee": self.emp_canvasser,
+				"user": self.user_canvasser,
+				"company": self.company,
+				"vehicle_warehouse": self.wh_vehicle,
+				"status": "Open",
+				"opening_cash": 1000,
+			}
+		)
+		with self.assertRaises(frappe.PermissionError):
+			direct.insert()
+		with self.assertRaises(frappe.PermissionError):
+			set_value("Canvass Session", session, "status", "Closed")
+		with self.assertRaises(frappe.PermissionError):
+			set_value("Canvass Session", session, "opening_cash", 999999)
+
+		frappe.set_user(self.user_accounts)
+		doc = frappe.get_doc("Canvass Session", session)
+		doc.status = "Reconciled"
+		with self.assertRaises(frappe.PermissionError):
+			doc.save()
+
+		frappe.set_user(self.user_accounts)
+		with self.assertRaises(frappe.PermissionError):
+			canvass_api.session_close(name=session, deposited_amount=50000, deposits=[])
+
+		# Pembuat sesi yang diberi role Accounts User tetap tidak boleh merekonsiliasi sendiri.
+		frappe.set_user("Administrator")
+		user_doc = frappe.get_doc("User", self.user_canvasser)
+		user_doc.add_roles("Accounts User")
+		try:
+			frappe.set_user(self.user_canvasser)
+			canvass_api.session_close(name=session, deposited_amount=50000, deposits=[])
+			with self.assertRaises(frappe.PermissionError):
+				canvass_api.session_reconcile(name=session)
+		finally:
+			frappe.set_user("Administrator")
+			user_doc.reload()
+			user_doc.remove_roles("Accounts User")
 
 	def test_sync_push_history_and_vehicle_stock(self):
 		session = self._open_session()

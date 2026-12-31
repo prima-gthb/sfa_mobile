@@ -7,6 +7,7 @@ from sfa_mobile.utils.context import (
 	check_customer_scope,
 	require_roles,
 	require_user_permissions,
+	sfa_server_action,
 )
 from sfa_mobile.utils.dates import parse_client_datetime
 from sfa_mobile.utils.geo import validate_coordinates
@@ -161,7 +162,8 @@ def checkin(
 			"notes": notes,
 		}
 	)
-	doc.insert()
+	with sfa_server_action("store_visit", "checkin"):
+		doc.insert()
 	return success(_visit_data(doc))
 
 
@@ -217,9 +219,11 @@ def checkout(
 		order_meta = frappe.db.get_value(
 			"Sales Order",
 			linked_order,
-			["custom_sfa_sales_person", "customer"],
+			["custom_sfa_sales_person", "customer", "custom_sfa_store_visit", "docstatus"],
 			as_dict=True,
 		)
+		if cint(order_meta.docstatus) == 2:
+			frappe.throw("Sales Order sudah dibatalkan.", frappe.ValidationError)
 		if (
 			order_meta.custom_sfa_sales_person
 			and order_meta.custom_sfa_sales_person != ctx["sales_person"]
@@ -229,25 +233,32 @@ def checkout(
 			frappe.throw(
 				"Sales Order tidak sesuai dengan customer kunjungan.", frappe.ValidationError
 			)
+		if order_meta.custom_sfa_store_visit != doc.name:
+			frappe.throw("Sales Order bukan milik kunjungan ini.", frappe.ValidationError)
 		sales_order = linked_order
 		has_order = 1
+	elif cint(as_bool(has_order)):
+		frappe.throw(
+			"Status order diisi server berdasarkan Sales Order yang tertaut pada kunjungan.",
+			frappe.ValidationError,
+		)
 	doc.checkout_latitude = lat
 	doc.checkout_longitude = lng
 	doc.checkout_accuracy = accuracy
 	doc.checkout_device_time = parse_client_datetime(checkout_device_time)
 	doc.checkout_photo = photo
 	doc.checkout_is_mock = cint(as_bool(is_mock_location))
-	doc.has_order = cint(as_bool(has_order)) if linked_order is None else 1
-	doc.no_order_reason = no_order_reason
-	doc.no_order_notes = no_order_notes
-	if sales_order:
-		doc.sales_order = sales_order
+	doc.has_order = 1 if linked_order else 0
+	doc.no_order_reason = None if linked_order else no_order_reason
+	doc.no_order_notes = None if linked_order else no_order_notes
+	doc.sales_order = linked_order or None
 	if sales_invoice:
 		doc.sales_invoice = sales_invoice
 	if notes is not None:
 		doc.notes = notes
 	doc.status = "Completed"
-	doc.save()
+	with sfa_server_action("store_visit", "checkout"):
+		doc.save()
 	return success(_visit_data(doc))
 
 
