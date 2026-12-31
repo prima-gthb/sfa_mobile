@@ -20,7 +20,7 @@ SETTINGS_DEFAULTS = {
 	"require_photo": 1,
 	"require_reason_no_order": 1,
 	"allow_checkin_outside_radius": 1,
-	"location_tracking_enabled": 0,
+	"location_tracking_enabled": 1,
 	"location_update_interval_seconds": 60,
 	"location_distance_filter_meters": 25,
 	"location_batch_size": 50,
@@ -31,6 +31,7 @@ SETTINGS_DEFAULTS = {
 	"sync_page_size": 200,
 	"max_sync_retries": 5,
 	"offline_stock_max_age_hours": 24,
+	"min_app_version": "1.0.0",
 	"visit_no_order_reasons": (
 		"Toko Tutup\nPemilik Tidak Ada\nStok Masih Ada\nTidak Ada Dana\nHarga Tidak Cocok\nLainnya"
 	),

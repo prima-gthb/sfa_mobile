@@ -33,6 +33,12 @@ fixtures = [
 	{"dt": "Role", "filters": [["name", "=", "Canvasser"]]},
 ]
 
+# Auth hooks
+# ----------
+auth_hooks = [
+	"sfa_mobile.utils.security.validate_sfa_mobile_request",
+]
+
 # Document Events
 # ---------------
 doc_events = {

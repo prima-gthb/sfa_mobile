@@ -112,7 +112,7 @@
    "hidden": 0,
    "is_query_report": 0,
    "label": "Pengaturan SFA",
-   "link_count": 3,
+   "link_count": 4,
    "onboard": 0,
    "type": "Card Break"
   },
@@ -145,9 +145,19 @@
    "link_type": "DocType",
    "onboard": 0,
    "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "SFA Device",
+   "link_count": 0,
+   "link_to": "SFA Device",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
   }
  ],
- "modified": "2026-12-30 02:10:00.000000",
+ "modified": "2026-12-31 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "SFA Mobile",
  "name": "SFA Mobile",

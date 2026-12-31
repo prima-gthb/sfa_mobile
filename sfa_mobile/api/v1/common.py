@@ -35,6 +35,7 @@ SAFE_SETTINGS_FIELDS = (
 	"sync_page_size",
 	"max_sync_retries",
 	"offline_stock_max_age_hours",
+	"min_app_version",
 	"visit_no_order_reasons",
 )
 

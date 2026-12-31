@@ -27,6 +27,7 @@ from sfa_mobile.utils.context import (
 )
 from sfa_mobile.utils.dates import parse_client_datetime
 from sfa_mobile.utils.response import conflict, exists, success
+from sfa_mobile.utils.security import is_mobile_request
 
 FIELD_ROLES = ("Sales User", "Canvasser")
 LIST_ROLES = ("Sales User", "Canvasser", "Sales Manager")
@@ -130,6 +131,7 @@ def _workflow_actions(doc):
 		rows = get_transitions(doc)
 	except Exception:
 		return []
+	mobile = is_mobile_request()
 	return [
 		{
 			"action": row.get("action"),
@@ -137,6 +139,7 @@ def _workflow_actions(doc):
 			"allowed": row.get("allowed"),
 		}
 		for row in rows
+		if not (mobile and row.get("action") in ("Setujui", "Tolak"))
 	]
 
 
@@ -734,6 +737,11 @@ def workflow_action(name, action):
 		frappe.throw(_("Sales Order tidak ditemukan."), frappe.DoesNotExistError)
 	if not action:
 		frappe.throw(_("Aksi workflow wajib diisi."), frappe.ValidationError)
+	if is_mobile_request() and action in ("Setujui", "Tolak"):
+		frappe.throw(
+			_("Persetujuan Sales Order hanya dapat dilakukan di Desk Frappe."),
+			frappe.PermissionError,
+		)
 	doc = frappe.get_doc("Sales Order", name)
 	doc.check_permission("read")
 	_check_order_scope(doc)

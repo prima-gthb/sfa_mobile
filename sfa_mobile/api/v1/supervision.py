@@ -1,3 +1,4 @@
+"""Fungsi internal laporan supervisi untuk Desk; tidak diekspos sebagai endpoint mobile."""
 import frappe
 from frappe import _
 from frappe.utils import cint, getdate
@@ -38,7 +39,6 @@ def _period(period, from_date, to_date):
 	}, resolved["from_date"], resolved["to_date"]
 
 
-@frappe.whitelist()
 def summary(period="today", from_date=None, to_date=None, sales_person=None):
 	period_data, start, end = _period(period, from_date, to_date)
 	scope, names = _scope(sales_person)
@@ -56,7 +56,6 @@ def summary(period="today", from_date=None, to_date=None, sales_person=None):
 	)
 
 
-@frappe.whitelist()
 def team():
 	require_roles(SUPERVISION_ROLES)
 	scope = resolve_scope_sales_persons(None)
@@ -64,7 +63,6 @@ def team():
 	return success({"members": members, "server_time": server_time()})
 
 
-@frappe.whitelist()
 def calls(period="today", from_date=None, to_date=None, sales_person=None):
 	period_data, start, end = _period(period, from_date, to_date)
 	scope, names = _scope(sales_person)
@@ -83,7 +81,6 @@ def calls(period="today", from_date=None, to_date=None, sales_person=None):
 	return success({"period": period_data, "rows": rows, "server_time": server_time()})
 
 
-@frappe.whitelist()
 def visits(period="today", from_date=None, to_date=None, sales_person=None, limit=200):
 	period_data, start, end = _period(period, from_date, to_date)
 	scope, names = _scope(sales_person)
@@ -91,7 +88,6 @@ def visits(period="today", from_date=None, to_date=None, sales_person=None, limi
 	return success({"period": period_data, "visits": rows, "server_time": server_time()})
 
 
-@frappe.whitelist()
 def routes(period="today", from_date=None, to_date=None, sales_person=None):
 	period_data, start, end = _period(period, from_date, to_date)
 	scope, names = _scope(sales_person)
@@ -99,7 +95,6 @@ def routes(period="today", from_date=None, to_date=None, sales_person=None):
 	return success({"period": period_data, "routes": rows, "server_time": server_time()})
 
 
-@frappe.whitelist()
 def alerts(period="today", from_date=None, to_date=None, sales_person=None):
 	period_data, start, end = _period(period, from_date, to_date)
 	scope, names = _scope(sales_person)
@@ -114,7 +109,6 @@ def alerts(period="today", from_date=None, to_date=None, sales_person=None):
 	)
 
 
-@frappe.whitelist()
 def location(date=None, sales_person=None):
 	scope, names = _scope(sales_person)
 	sp_rows = [row for row in scope["rows"] if not sales_person or row.name == sales_person]

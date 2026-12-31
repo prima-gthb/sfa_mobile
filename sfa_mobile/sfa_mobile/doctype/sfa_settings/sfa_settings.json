@@ -49,6 +49,7 @@
   "max_sync_retries",
   "column_break_sales",
   "offline_stock_max_age_hours",
+  "min_app_version",
   "visit_no_order_reasons"
  ],
  "fields": [
@@ -211,7 +212,7 @@
    "fieldname": "location_tracking_enabled",
    "fieldtype": "Check",
    "label": "Location Tracking Enabled",
-   "default": "0"
+   "default": "1"
   },
   {
    "fieldname": "location_update_interval_seconds",
@@ -287,6 +288,13 @@
    "fieldtype": "Int",
    "label": "Offline Stock Max Age (hours)",
    "default": "24"
+  },
+  {
+   "fieldname": "min_app_version",
+   "fieldtype": "Data",
+   "label": "Minimum App Version",
+   "default": "1.0.0",
+   "description": "Versi aplikasi minimum yang diterima server (format x.y.z)."
   },
   {
    "fieldname": "visit_no_order_reasons",

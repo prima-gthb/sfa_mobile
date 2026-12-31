@@ -7,6 +7,7 @@ from frappe.utils import cint, flt, now_datetime, strip_html
 from sfa_mobile.api.v1 import attendance as attendance_api
 from sfa_mobile.api.v1 import billing as billing_api
 from sfa_mobile.api.v1 import canvass as canvass_api
+from sfa_mobile.api.v1 import location as location_api
 from sfa_mobile.api.v1 import order as order_api
 from sfa_mobile.api.v1 import outlet as outlet_api
 from sfa_mobile.api.v1 import visit as visit_api
@@ -242,6 +243,32 @@ def _run_operation(operation):
 		return attendance_api.checkin(**payload)
 	if op_type in ("attendance_checkout", "attendance.checkout"):
 		return attendance_api.checkout(**payload)
+	if op_type in ("location_point", "location.point"):
+		envelope = location_api.push(points=[payload])
+		data = envelope.get("data") or {}
+		rejected = data.get("rejected") or []
+		if rejected:
+			frappe.throw(
+				rejected[0].get("error") or _("Titik lokasi ditolak."),
+				frappe.ValidationError,
+			)
+		results = data.get("results") or []
+		result_row = results[0] if results else {}
+		if data.get("exists"):
+			return exists(
+				{
+					"name": result_row.get("name"),
+					"point_uuid": payload.get("point_uuid"),
+					"status": "exists",
+				}
+			)
+		return success(
+			{
+				"name": result_row.get("name"),
+				"point_uuid": payload.get("point_uuid"),
+				"status": "created",
+			}
+		)
 	if op_type in ("geo_tag", "outlet_geo_tag"):
 		return outlet_api.create_geo_tag(**payload)
 	if op_type in ("outlet_request", "noo"):

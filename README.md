@@ -482,3 +482,98 @@ Rollback: `git revert <commit-tahap-fraud-1>` lalu restart proses web/worker ses
 ada data yang perlu dikembalikan karena tidak ada migrasi schema/data. Antrean offline lama tetap
 tersimpan di perangkat; setelah rollback perilaku lama kembali (termasuk bug kas retur yang dikunci
 test lama), jadi rollback sebaiknya hanya untuk darurat.
+
+## Pengerasan anti-fraud — Tahap 2 (selesai): kesiapan lapangan
+
+Prinsip: approval, supervisi, rekonsiliasi, dan master data hanya di Desk Frappe; kontrol ditegakkan
+di server termasuk untuk REST API bawaan; antrean offline pengguna tidak dihapus.
+
+DocType baru:
+- **`SFA Device`** (`doctype/sfa_device/`) — mengapa DocType baru: tidak ada padanan native ERPNext/HRMS
+  untuk binding satu pengguna ke satu perangkat HP beserta persetujuan penggantian oleh admin.
+  Field: `user` (Link User), `device_id`, `status` (`Pending/Active/Revoked/Rejected`), `platform`,
+  `app_version`, `first_seen_at`, `last_seen_at`, `approved_by`, `approved_at`, `revoked_at`,
+  `user_agent`, `notes`. Hanya role `System Manager` yang dapat membaca/menulis (Sales User tidak
+  dapat menyetujui perangkatnya sendiri lewat REST). Tombol Desk **Setujui Perangkat** dan
+  **Cabut Perangkat** ada di `sfa_device.js`; link tersedia di Workspace dan Sidebar `SFA Mobile`.
+  Perangkat pertama user otomatis `Active` (tanpa mencabut token). Perangkat lain untuk user yang
+  sudah terdaftar dibuat `Pending` lalu request ditolak `PermissionError`; setelah admin menyetujui
+  (`status=Active`), controller mencabut binding aktif lain dan seluruh OAuth Bearer Token client
+  `sfa-mobile` milik user. Mencabut perangkat (`Revoked`) juga mencabut token mobile user. Pengguna
+  harus login ulang pada perangkat yang disetujui.
+
+Field/konfigurasi baru:
+- `SFA Settings.min_app_version` (default `1.0.0`), diekspos lewat `auth.app_config` untuk info
+  aplikasi. Nilai kosong menonaktifkan pemeriksaan versi; nilai terisi menolak request mobile yang
+  versinya lebih lama dengan `ValidationError`.
+- Default `SFA Settings.location_tracking_enabled` diubah menjadi `1` untuk instalasi baru
+  (`setup.py` dan `sfa_settings.json`), karena pelacakan lokasi Flutter kini tersedia dan hanya aktif
+  antara absen masuk dan pulang. Site lama tidak ditimpa otomatis oleh `ensure_settings`; set manual
+  di Desk sesuai kebijakan.
+
+Auth hook (`sfa_mobile/hooks.py` → `auth_hooks = ["sfa_mobile.utils.security.validate_sfa_mobile_request"]`):
+- Hanya berlaku untuk request `/api/` dengan Bearer token OAuth client `sfa-mobile` milik user
+  ber-role SFA (bukan Guest/Administrator). Request Desk memakai sesi biasa tidak terpengaruh.
+- **Endpoint khusus Desk ditolak** untuk mobile: seluruh `sfa_mobile.api.v1.supervision.*`,
+  `outlet.review_request`, `outlet.review_geo_tag`, `billing.submit_payment`,
+  `canvass.session_reconcile`, `order.submit`, `order.close`. `api/v1/supervision.py` tidak lagi
+  memiliki `@frappe.whitelist()` (fungsi tetap untuk laporan internal/Desk); `order.workflow_action`
+  menolak `Setujui`/`Tolak` dari mobile dan `order._workflow_actions` menyembunyikannya dari respons
+  mobile.
+- **REST umum diblokir untuk mobile** (`utils/security.py::is_mobile_generic_rest_path`): mutasi
+  `/api/resource/*`, `/api/resource/*/*`, `/api/v1/resource/*`, `/api/v2/document/*` (POST/PUT/PATCH/
+  DELETE), akses `/method/` atau `/copy` pada resource/document, method `frappe.*` (kecuali
+  `frappe.integrations.oauth2.*` dan `frappe.ping`), `run_doc_method`, dan `/api/v2/mcp`. Endpoint
+  `upload_file` dan API operasional `sfa_mobile.api.v1.*` tetap diizinkan. Pembacaan REST (GET)
+  tetap mengikuti izin Frappe. Dengan ini kontrol Tahap 1/2 tidak dapat dilewati lewat REST umum.
+- **Versi minimum**: header `X-SFA-App-Version` wajib dan harus >= `min_app_version`; header kosong/
+  hilang dianggap terlalu lama. Header opsional `X-SFA-Platform` disimpan ke binding.
+- **Device binding**: header `X-SFA-Device-Id` wajib (maks 140 karakter); binding harus `Active`,
+  `Pending`/`Revoked` ditolak `PermissionError` (pesan mengarahkan ke admin Desk). `last_seen_at`,
+  `app_version`, `platform` diperbarui saat request valid. Pengajuan `Pending` di-commit sebelum
+  throw pada request nyata agar tidak hilang oleh rollback error HTTP (di test memakai
+  `frappe.flags.in_test`).
+- `revoke_mobile_tokens(user)` mengubah status OAuth Bearer Token client `sfa-mobile` milik user
+  menjadi `Revoked`.
+
+Diagnostik crash/error tanpa data sensitif:
+- `utils/diagnostics.py` membersihkan HTML, menyensor `Bearer`/token/password/secret/api key,
+  email, dan nomor telepon, memotong panjang teks, lalu menyimpan ke standar **Error Log** dengan
+  `method = "SFA Mobile Client Error"` (tanpa `form_dict`/payload request).
+- Endpoint `sfa_mobile.api.v1.diagnostics.log_client_error(message, stack, context)` (role SFA).
+  `sync.push` menerima operasi `location_point`/`location.point` (memakai `location.push`, UUID
+  idempotent, titik di luar jendela absensi gagal per operasi tanpa membatalkan operasi lain).
+
+Test backend baru (`sfa_mobile/tests/test_field_readiness.py`, 7 test):
+- Positif: device pertama auto-active; perangkat sama memperbarui versi; admin menyetujui penggantian;
+  token baru pada perangkat disetujui berfungsi; request mobile operasional dan GET REST/`upload_file`/
+  OAuth revoke diizinkan; `sync.push` titik lokasi valid tersimpan dan replay `exists`; error log
+  tersanitasi; `auth.app_config` memuat `min_app_version`.
+- Negatif: perangkat kedua `Pending` ditolak; perangkat `Revoked` ditolak; versi lebih lama atau header
+  versi/device hilang ditolak; token lama dan token baru dicabut saat penggantian; seluruh path
+  supervisi/review/submit/rekonsiliasi ditolak untuk mobile; `supervision.*` tidak terdaftar
+  whitelist; mutasi REST umum (`POST/PUT/PATCH/DELETE` `/api/resource`, `PUT/PATCH` `/api/v2/document`,
+  `/method/submit`, `/copy`, `frappe.client.set_value`, `frappe.model.workflow.apply_workflow`,
+  `frappe.desk.form.save.savedocs`, `run_doc_method`, `/api/v2/mcp`) ditolak `PermissionError`, tanpa
+  memicu perubahan data; titik lokasi di luar jendela absensi ditolak.
+
+`bench migrate`:
+1. Backup site (`bench --site <site> backup --with-files`) sebelum deploy.
+2. Deploy kode lalu `bench --site <site> migrate` — membuat DocType `SFA Device`, field
+   `min_app_version` dan default setting, serta link Workspace/Sidebar. `after_migrate`/
+   `after_sync` idempotent.
+3. `bench --site <site> clear-cache` lalu restart proses web/worker/RQ (`bench restart` sesuai
+   prosedur site). Deploy Flutter 1.0.0+ bersama server; aplikasi lama tidak mengirim header
+   device/versi sehingga ditolak. Periksa `SFA Settings.min_app_version` dan
+   `location_tracking_enabled`; site lama yang ingin mematikan pelacakan set manual `0`.
+4. Ingatkan pengguna login ulang bila perangkatnya diganti/dicabut admin.
+
+Rollback:
+- Deploy sebelumnya + `git revert <commit-tahap-fraud-2>`; jalankan `bench --site <site> migrate`
+  (field/doctype baru tidak dipakai kode lama; bila perlu hapus dokumen `SFA Device` dan DocType
+  lewat Desk sebelum revert, lalu `bench --site <site> migrate`). Restart web/worker.
+- Token OAuth yang sudah dicabut tetap `Revoked` (aman); pengguna login ulang. Antrean offline di HP
+  tidak terhapus oleh rollback server. Rollback server saja membuat aplikasi Tahap 2 ditolak hanya
+  bila endpoint lama berbeda; rollback Flutter harus disertai penghapusan data aplikasi karena
+  database lokal terenkripsi SQLCipher dengan kunci di secure storage (bila perlu downgrade, backup
+  antrean melalui fitur sinkron sebelum rollback).
