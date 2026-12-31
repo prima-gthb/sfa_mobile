@@ -38,6 +38,9 @@ class SFATestCase(IntegrationTestCase):
 	def setUpClass(cls):
 		super().setUpClass()
 		frappe.set_user("Administrator")
+		from sfa_mobile.utils.native_fields import ensure_native_records
+
+		ensure_native_records()
 		cls.suffix = uuid.uuid4().hex[:6]
 		cls._create_base_data()
 		cls.addClassCleanup(cls._cleanup_test_data)
@@ -179,7 +182,7 @@ class SFATestCase(IntegrationTestCase):
 				"date_of_joining": "2024-01-01",
 				"status": "Active",
 				"company": cls.company,
-				"custom_sfa_user": user,
+				"user_id": user,
 			}
 		)
 		doc.insert()
@@ -221,10 +224,15 @@ class SFATestCase(IntegrationTestCase):
 				"customer_type": "Company",
 				"customer_group": cls.customer_group,
 				"territory": territory,
-				"custom_sfa_sales_person": sales_person,
 				"custom_sfa_latitude": lat,
 				"custom_sfa_longitude": lng,
 				"custom_sfa_visit_frequency": frequency,
+				"sales_team": [
+					{
+						"sales_person": sales_person,
+						"allocated_percentage": 100,
+					}
+				],
 			}
 		)
 		doc.insert()
@@ -247,7 +255,12 @@ class SFATestCase(IntegrationTestCase):
 						frappe.delete_doc(doctype, name, ignore_permissions=True, force=True)
 					except Exception:
 						pass
-			for name in frappe.get_all("Customer", filters={"custom_sfa_sales_person": ["in", sales_persons]}, pluck="name"):
+			customer_names = frappe.get_all(
+				"Sales Team",
+				filters={"parenttype": "Customer", "sales_person": ["in", sales_persons]},
+				pluck="parent",
+			)
+			for name in customer_names:
 				try:
 					frappe.delete_doc("Customer", name, ignore_permissions=True, force=True)
 				except Exception:

@@ -7,6 +7,7 @@ from frappe.utils import cint, flt, now_datetime, strip_html
 from sfa_mobile.api.v1 import attendance as attendance_api
 from sfa_mobile.api.v1 import billing as billing_api
 from sfa_mobile.api.v1 import canvass as canvass_api
+from sfa_mobile.api.v1 import expense as expense_api
 from sfa_mobile.api.v1 import location as location_api
 from sfa_mobile.api.v1 import order as order_api
 from sfa_mobile.api.v1 import outlet as outlet_api
@@ -21,6 +22,7 @@ from sfa_mobile.utils.catalog import (
 from sfa_mobile.utils.context import require_roles, require_user_permissions
 from sfa_mobile.utils.dates import parse_client_datetime
 from sfa_mobile.utils.response import exists, success
+from sfa_mobile.utils.sales_team import attach_sales_person
 
 FIELD_ROLES = ("Sales User", "Canvasser")
 LIST_ROLES = ("Sales User", "Canvasser", "Sales Manager")
@@ -43,7 +45,6 @@ CUSTOMER_SYNC_FIELDS = [
 	"custom_sfa_geo_source",
 	"custom_sfa_geo_updated_at",
 	"custom_sfa_visit_frequency",
-	"custom_sfa_sales_person",
 	"custom_sfa_photo_inside",
 	"modified",
 ]
@@ -130,6 +131,7 @@ def pull(since=None):
 		order_by="modified asc",
 		limit_page_length=page_size,
 	)
+	attach_sales_person("Customer", customers)
 
 	items = get_item_list_for_sync(limit=1000)
 	inactive_item_codes = get_inactive_item_codes(limit=5000)
@@ -281,6 +283,8 @@ def _run_operation(operation):
 		return canvass_api.create_return(**payload)
 	if op_type in ("canvass_payment", "canvass.payment"):
 		return canvass_api.payment(**payload)
+	if op_type in ("expense_claim", "expense.claim"):
+		return expense_api.create_claim(**payload)
 	frappe.throw(_("Tipe operasi {0} tidak didukung.").format(op_type), frappe.ValidationError)
 
 

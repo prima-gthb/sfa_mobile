@@ -10,6 +10,11 @@ from sfa_mobile.utils.context import check_customer_scope, require_roles
 from sfa_mobile.utils.dates import parse_client_datetime
 from sfa_mobile.utils.supervision import resolve_scope_sales_persons
 from sfa_mobile.utils.response import conflict, exists, success
+from sfa_mobile.utils.sales_team import (
+	attach_sales_person,
+	get_customer_sales_person,
+	get_sales_person,
+)
 
 FIELD_ROLES = ("Sales User", "Canvasser")
 BILLING_ROLES = ("Sales User", "Canvasser", "Sales Manager", "Accounts User")
@@ -30,7 +35,6 @@ INVOICE_FIELDS = [
 	"is_return",
 	"debit_to",
 	"cost_center",
-	"custom_sfa_sales_person",
 	"custom_sfa_store_visit",
 	"custom_sfa_uuid",
 ]
@@ -112,15 +116,19 @@ def _company_filter(ctx, mode):
 def _customer_sales_person(customer):
 	if not customer:
 		return None
-	return frappe.db.get_value("Customer", customer, "custom_sfa_sales_person")
+	return get_customer_sales_person(customer)
 
 
 def _invoice_sales_person(invoice):
 	if not invoice:
 		return None
 	if isinstance(invoice, dict):
-		return invoice.get("custom_sfa_sales_person") or _customer_sales_person(invoice.get("customer"))
-	return invoice.custom_sfa_sales_person or _customer_sales_person(invoice.customer)
+		return (
+			invoice.get("sales_person")
+			or get_sales_person(invoice)
+			or _customer_sales_person(invoice.get("customer"))
+		)
+	return get_sales_person(invoice) or _customer_sales_person(invoice.customer)
 
 
 def _payment_sales_person(payment):
@@ -198,7 +206,7 @@ def _invoice_row(invoice):
 		"is_return": cint(invoice.is_return),
 		"is_overdue": days_overdue > 0,
 		"days_overdue": days_overdue,
-		"sales_person": invoice.custom_sfa_sales_person or _customer_sales_person(invoice.customer),
+		"sales_person": _invoice_sales_person(invoice),
 		"store_visit": invoice.custom_sfa_store_visit,
 	}
 
@@ -541,6 +549,7 @@ def outstanding(from_date=None, to_date=None, customer=None, sales_person=None, 
 		order_by="due_date asc, posting_date asc",
 		limit=20000,
 	)
+	attach_sales_person("Sales Invoice", rows, customer_fallback=True)
 	today = getdate(nowdate())
 	result = []
 	for invoice in rows:

@@ -9,6 +9,10 @@ from sfa_mobile.utils.context import (
 )
 from sfa_mobile.utils.geo import haversine_km
 from sfa_mobile.utils.response import success
+from sfa_mobile.utils.sales_team import (
+	customers_for_sales_person,
+	scoped_name_filter,
+)
 
 FIELD_ROLES = ("Sales User", "Canvasser")
 LIST_ROLES = ("Sales User", "Canvasser", "Sales Manager")
@@ -153,7 +157,10 @@ def generate(
 
 	customers = frappe.get_all(
 		"Customer",
-		filters={"custom_sfa_sales_person": sales_person, "disabled": 0},
+		filters={
+			"name": scoped_name_filter(customers_for_sales_person(sales_person)),
+			"disabled": 0,
+		},
 		fields=[
 			"name",
 			"customer_name",

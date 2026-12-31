@@ -14,6 +14,7 @@ from sfa_mobile.utils.field_guard import (
 	validate_photo,
 )
 from sfa_mobile.utils.geo import has_coordinates, haversine_meters, validate_coordinates
+from sfa_mobile.utils.sales_team import get_sales_person_for_name
 
 IMMUTABLE_FIELDS = (
 	"uuid",
@@ -241,7 +242,7 @@ class StoreVisit(Document):
 			order = frappe.db.get_value(
 				"Sales Order",
 				self.sales_order,
-				["customer", "custom_sfa_sales_person", "custom_sfa_store_visit", "docstatus"],
+				["customer", "custom_sfa_store_visit", "docstatus"],
 				as_dict=True,
 			)
 			if not order or cint(order.docstatus) == 2:
@@ -250,10 +251,8 @@ class StoreVisit(Document):
 				frappe.throw(_("Sales Order tidak sesuai dengan customer kunjungan."), frappe.ValidationError)
 			if order.custom_sfa_store_visit != self.name:
 				frappe.throw(_("Sales Order bukan milik kunjungan ini."), frappe.ValidationError)
-			if (
-				order.custom_sfa_sales_person
-				and order.custom_sfa_sales_person != self.sales_person
-			):
+			order_sales_person = get_sales_person_for_name("Sales Order", self.sales_order)
+			if order_sales_person and order_sales_person != self.sales_person:
 				frappe.throw(_("Sales Order milik Sales Person lain."), frappe.ValidationError)
 			self.no_order_reason = None
 			self.no_order_notes = None
@@ -265,17 +264,15 @@ class StoreVisit(Document):
 			invoice = frappe.db.get_value(
 				"Sales Invoice",
 				self.sales_invoice,
-				["customer", "docstatus", "custom_sfa_sales_person"],
+				["customer", "docstatus"],
 				as_dict=True,
 			)
 			if not invoice or cint(invoice.docstatus) == 2:
 				frappe.throw(_("Sales Invoice tertaut tidak valid."), frappe.ValidationError)
 			if invoice.customer != self.customer:
 				frappe.throw(_("Sales Invoice tidak sesuai dengan customer kunjungan."), frappe.ValidationError)
-			if (
-				invoice.custom_sfa_sales_person
-				and invoice.custom_sfa_sales_person != self.sales_person
-			):
+			invoice_sales_person = get_sales_person_for_name("Sales Invoice", self.sales_invoice)
+			if invoice_sales_person and invoice_sales_person != self.sales_person:
 				frappe.throw(_("Sales Invoice milik Sales Person lain."), frappe.ValidationError)
 
 	def _check_mock(self, settings):

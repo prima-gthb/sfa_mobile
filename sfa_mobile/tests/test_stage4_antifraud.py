@@ -211,14 +211,14 @@ class SFAStage4GuardTestCase(SFATestCase):
 
 	@classmethod
 	def _make_warehouse(cls, label, vehicle=False):
-		doc = frappe.get_doc(
-			{
-				"doctype": "Warehouse",
-				"warehouse_name": f"_Test SFA S4 WH {label} {cls.suffix}",
-				"company": cls.company,
-				"custom_sfa_is_vehicle_warehouse": 1 if vehicle else 0,
-			}
-		)
+		payload = {
+			"doctype": "Warehouse",
+			"warehouse_name": f"_Test SFA S4 WH {label} {cls.suffix}",
+			"company": cls.company,
+		}
+		if vehicle:
+			payload["warehouse_type"] = "Vehicle"
+		doc = frappe.get_doc(payload)
 		doc.insert()
 		return doc.name
 
@@ -264,7 +264,12 @@ class SFAStage4GuardTestCase(SFATestCase):
 				"selling_price_list": "Standard Selling",
 				"price_list_currency": cls.company_currency,
 				"plc_conversion_rate": 1,
-				"custom_sfa_sales_person": sales_person or cls.sp_sales1,
+				"sales_team": [
+					{
+						"sales_person": sales_person or cls.sp_sales1,
+						"allocated_percentage": 100,
+					}
+				],
 				"items": [
 					{
 						"item_code": cls.item_code,
@@ -385,26 +390,29 @@ class SFAStage4GuardTestCase(SFATestCase):
 			pluck="name",
 		):
 			safe_delete("Payment Entry", name)
+		scoped_sales_persons = [
+			cls.sp_sales1,
+			cls.sp_sales2,
+			cls.sp_sales_b,
+			cls.sp_offboard,
+			cls.sp_order,
+		]
 		for name in frappe.get_all(
-			"Sales Invoice",
+			"Sales Team",
 			filters={
-				"custom_sfa_sales_person": [
-					"in",
-					[cls.sp_sales1, cls.sp_sales2, cls.sp_sales_b, cls.sp_offboard, cls.sp_order],
-				]
+				"parenttype": "Sales Invoice",
+				"sales_person": ["in", scoped_sales_persons],
 			},
-			pluck="name",
+			pluck="parent",
 		):
 			safe_delete("Sales Invoice", name)
 		for name in frappe.get_all(
-			"Sales Order",
+			"Sales Team",
 			filters={
-				"custom_sfa_sales_person": [
-					"in",
-					[cls.sp_sales1, cls.sp_sales2, cls.sp_sales_b, cls.sp_offboard, cls.sp_order],
-				]
+				"parenttype": "Sales Order",
+				"sales_person": ["in", scoped_sales_persons],
 			},
-			pluck="name",
+			pluck="parent",
 		):
 			safe_delete("Sales Order", name)
 		safe_delete("Canvass Session", getattr(cls, "canvass_session", None))
@@ -858,10 +866,6 @@ class SFAStage4GuardTestCase(SFATestCase):
 		self.assertEqual(
 			frappe.db.get_value("SFA Device", self.offboard_device.name, "status"),
 			"Revoked",
-		)
-		self.assertEqual(
-			frappe.db.get_value("Customer", self.offboard_customer, "custom_sfa_sales_person"),
-			self.sp_replacement,
 		)
 		team_rows = frappe.get_all(
 			"Sales Team",

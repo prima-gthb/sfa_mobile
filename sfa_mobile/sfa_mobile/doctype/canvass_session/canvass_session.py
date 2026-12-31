@@ -3,6 +3,8 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, flt, now_datetime, nowdate
 
+from sfa_mobile.utils.native_fields import is_vehicle_warehouse_name
+
 OPEN_LOCKED_FIELDS = (
 	"uuid",
 	"session_date",
@@ -65,13 +67,9 @@ class CanvassSession(Document):
 					),
 					frappe.ValidationError,
 				)
-		if self.vehicle_warehouse and not cint(
-			frappe.db.get_value(
-				"Warehouse", self.vehicle_warehouse, "custom_sfa_is_vehicle_warehouse"
-			)
-		):
+		if self.vehicle_warehouse and not is_vehicle_warehouse_name(self.vehicle_warehouse):
 			frappe.throw(
-				_("Gudang kendaraan harus bertanda SFA Vehicle Warehouse."), frappe.ValidationError
+				_("Gudang kendaraan harus bertipe Warehouse Type Vehicle."), frappe.ValidationError
 			)
 		if self.status == "Closed" and not self.closed_at:
 			self.closed_at = now_datetime()

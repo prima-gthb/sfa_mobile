@@ -28,6 +28,12 @@ from sfa_mobile.utils.context import (
 from sfa_mobile.utils.dates import parse_client_datetime
 from sfa_mobile.utils.order_guard import refresh_order_risk
 from sfa_mobile.utils.response import conflict, exists, success
+from sfa_mobile.utils.sales_team import (
+	attach_sales_person,
+	get_sales_person,
+	parents_for_sales_persons,
+	scoped_name_filter,
+)
 from sfa_mobile.utils.security import is_mobile_request
 
 FIELD_ROLES = ("Sales User", "Canvasser")
@@ -58,7 +64,6 @@ ORDER_FIELDS = [
 	"rounded_total",
 	"custom_sfa_uuid",
 	"custom_sfa_store_visit",
-	"custom_sfa_sales_person",
 	"custom_sfa_client_created_at",
 	"custom_sfa_credit_flag",
 	"custom_sfa_split_invoice_flag",
@@ -108,7 +113,6 @@ LIST_ORDER_FIELDS = [
 	"currency",
 	"custom_sfa_uuid",
 	"custom_sfa_store_visit",
-	"custom_sfa_sales_person",
 	"custom_sfa_requires_escalation",
 	"modified",
 ]
@@ -116,6 +120,7 @@ LIST_ORDER_FIELDS = [
 
 def _order_data(doc):
 	data = {field: doc.get(field) for field in existing_fields("Sales Order", ORDER_FIELDS)}
+	data["sales_person"] = get_sales_person(doc)
 	data["items"] = [{field: row.get(field) for field in ITEM_FIELDS} for row in doc.get("items") or []]
 	data["is_draft"] = doc.docstatus == 0
 	data["is_submitted"] = doc.docstatus == 1
@@ -189,14 +194,15 @@ def _order_payload(doc):
 
 
 def _check_order_scope(doc):
+	sales_person = get_sales_person(doc)
 	roles = set(frappe.get_roles())
 	if roles & set(FIELD_ROLES):
 		ctx = get_user_context(require_employee=True, require_sales_person=True)
-		if doc.custom_sfa_sales_person != ctx["sales_person"]:
+		if sales_person != ctx["sales_person"]:
 			frappe.throw(_("Order ini milik Sales Person lain."), frappe.PermissionError)
 	else:
 		if frappe.session.user != "Administrator":
-			assert_sales_person_allowed(doc.custom_sfa_sales_person)
+			assert_sales_person_allowed(sales_person)
 
 
 def _parse_items(items):
@@ -460,7 +466,8 @@ def _find_by_uuid(uuid_value):
 
 
 def _assert_existing_scope(doc, ctx):
-	if doc.custom_sfa_sales_person and doc.custom_sfa_sales_person != ctx["sales_person"]:
+	sales_person = get_sales_person(doc)
+	if sales_person and sales_person != ctx["sales_person"]:
 		frappe.throw(_("Order ini milik Sales Person lain."), frappe.PermissionError)
 	doc.check_permission("read")
 
@@ -533,7 +540,8 @@ def create_draft(
 		)
 
 	customer_doc = check_customer_scope(customer)
-	if customer_doc.get("custom_sfa_sales_person") and customer_doc.custom_sfa_sales_person != ctx["sales_person"]:
+	customer_sales_person = get_sales_person(customer_doc)
+	if customer_sales_person and customer_sales_person != ctx["sales_person"]:
 		frappe.throw(_("Outlet ini bukan milik Sales Person Anda."), frappe.PermissionError)
 	visit_name = _validate_store_visit(store_visit, customer, ctx)
 
@@ -585,7 +593,6 @@ def create_draft(
 			"set_warehouse": default_warehouse,
 			"custom_sfa_uuid": str(uuid),
 			"custom_sfa_store_visit": visit_name,
-			"custom_sfa_sales_person": ctx["sales_person"],
 			"custom_sfa_client_created_at": parse_client_datetime(client_created_at) or now_datetime(),
 			"ignore_pricing_rule": 0,
 			"items": rows,
@@ -626,7 +633,7 @@ def update_draft(name=None, uuid=None, items=None, warehouse=None, delivery_date
 	if not name or not frappe.db.exists("Sales Order", name):
 		frappe.throw(_("Sales Order tidak ditemukan."), frappe.DoesNotExistError)
 	doc = frappe.get_doc("Sales Order", name)
-	if doc.custom_sfa_sales_person != ctx["sales_person"]:
+	if get_sales_person(doc) != ctx["sales_person"]:
 		frappe.throw(_("Order ini milik Sales Person lain."), frappe.PermissionError)
 	doc.check_permission("write")
 	if doc.docstatus != 0:
@@ -656,7 +663,8 @@ def update_draft(name=None, uuid=None, items=None, warehouse=None, delivery_date
 		require=True, company=ctx.get("company") or company, ctx=ctx
 	)
 	customer_doc = check_customer_scope(doc.customer)
-	if customer_doc.get("custom_sfa_sales_person") and customer_doc.custom_sfa_sales_person != ctx["sales_person"]:
+	customer_sales_person = get_sales_person(customer_doc)
+	if customer_sales_person and customer_sales_person != ctx["sales_person"]:
 		frappe.throw(_("Outlet ini bukan milik Sales Person Anda."), frappe.PermissionError)
 	parsed_items = _parse_items(items) if items is not None else None
 	default_warehouse = doc.set_warehouse or resolve_warehouse(
@@ -722,12 +730,16 @@ def list_orders(status=None, customer=None, limit=50):
 	require_roles(LIST_ROLES)
 	roles = set(frappe.get_roles())
 	filters = {}
+	scope = None
 	if roles & set(FIELD_ROLES):
 		ctx = get_user_context(require_employee=True, require_sales_person=True)
-		filters["custom_sfa_sales_person"] = ctx["sales_person"]
+		scope = [ctx["sales_person"]]
 	elif frappe.session.user != "Administrator":
-		allowed_sp = require_user_permissions("Sales Person")
-		filters["custom_sfa_sales_person"] = ["in", allowed_sp]
+		scope = require_user_permissions("Sales Person")
+	if scope is not None:
+		filters["name"] = scoped_name_filter(
+			parents_for_sales_persons("Sales Order", scope)
+		)
 	if status:
 		filters["status"] = status
 	if customer:
@@ -739,6 +751,7 @@ def list_orders(status=None, customer=None, limit=50):
 		order_by="modified desc",
 		limit_page_length=min(max(cint(limit) or 50, 1), 200),
 	)
+	attach_sales_person("Sales Order", rows)
 	return success(rows)
 
 
@@ -749,14 +762,15 @@ def detail(name):
 		frappe.throw(_("Sales Order tidak ditemukan."), frappe.DoesNotExistError)
 	doc = frappe.get_doc("Sales Order", name)
 	doc.check_permission("read")
+	sales_person = get_sales_person(doc)
 	roles = set(frappe.get_roles())
 	if roles & set(FIELD_ROLES):
 		ctx = get_user_context(require_employee=True, require_sales_person=True)
-		if doc.custom_sfa_sales_person != ctx["sales_person"]:
+		if sales_person != ctx["sales_person"]:
 			frappe.throw(_("Order ini milik Sales Person lain."), frappe.PermissionError)
 	else:
 		if frappe.session.user != "Administrator":
-			assert_sales_person_allowed(doc.custom_sfa_sales_person)
+			assert_sales_person_allowed(sales_person)
 	return success(_order_payload(doc))
 
 
@@ -798,7 +812,7 @@ def submit(name):
 	doc = frappe.get_doc("Sales Order", name)
 	doc.check_permission("submit")
 	if frappe.session.user != "Administrator":
-		assert_sales_person_allowed(doc.custom_sfa_sales_person)
+		assert_sales_person_allowed(get_sales_person(doc))
 	if doc.docstatus == 1:
 		return exists(_order_payload(doc))
 	if doc.docstatus == 2:
@@ -829,7 +843,7 @@ def close(name):
 	doc = frappe.get_doc("Sales Order", name)
 	doc.check_permission("submit")
 	if frappe.session.user != "Administrator":
-		assert_sales_person_allowed(doc.custom_sfa_sales_person)
+		assert_sales_person_allowed(get_sales_person(doc))
 	if doc.docstatus != 1:
 		frappe.throw(_("Hanya Sales Order tersubmit yang dapat ditutup."), frappe.ValidationError)
 	if doc.status == "Closed":

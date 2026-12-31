@@ -42,8 +42,10 @@ class TestVisitApi(SFATestCase):
 				"selling_price_list": "Standard Selling",
 				"price_list_currency": company_currency,
 				"plc_conversion_rate": 1,
-				"custom_sfa_sales_person": sales_person,
 				"custom_sfa_store_visit": store_visit,
+				"sales_team": [
+					{"sales_person": sales_person, "allocated_percentage": 100}
+				],
 				"custom_sfa_uuid": str(uuid.uuid4()),
 				"items": [
 					{

@@ -38,6 +38,15 @@ from sfa_mobile.utils.catalog import (
 	get_stock_for_items,
 )
 from sfa_mobile.utils.context import check_customer_scope, require_roles, sfa_server_action
+from sfa_mobile.utils.native_fields import (
+	canvass_purpose_for_stock_entry,
+	stock_entry_type_for_purpose,
+)
+from sfa_mobile.utils.sales_team import (
+	attach_sales_person,
+	get_sales_person,
+	sales_team_row,
+)
 from sfa_mobile.utils.dates import parse_client_datetime
 from sfa_mobile.utils.response import conflict, exists, success
 from sfa_mobile.utils.supervision import allowed_sales_person_names
@@ -164,14 +173,13 @@ def vehicle_warehouses():
 			"name": row["name"],
 			"warehouse_name": row.get("warehouse_name") or row["name"],
 			"company": row.get("company"),
-			"is_vehicle": bool(cint(row.get("custom_sfa_is_vehicle_warehouse"))),
+			"warehouse_type": row.get("warehouse_type"),
+			"is_vehicle": bool(row.get("is_vehicle")),
 		}
 	return success(
 		{
 			"warehouses": [shape(row) for row in allowed],
-			"vehicle_warehouses": [
-				shape(row) for row in allowed if cint(row.get("custom_sfa_is_vehicle_warehouse"))
-			],
+			"vehicle_warehouses": [shape(row) for row in allowed if row.get("is_vehicle")],
 			"server_time": server_time(),
 		}
 	)
@@ -484,10 +492,8 @@ def invoice(
 		is_conflict = signature != invoice_doc_signature(existing)
 		return _existing_invoice_response(existing, ctx, signature, conflict_payload=is_conflict)
 	customer_doc = check_customer_scope(customer)
-	if (
-		customer_doc.get("custom_sfa_sales_person")
-		and customer_doc.custom_sfa_sales_person != ctx["sales_person"]
-	):
+	customer_sales_person = get_sales_person(customer_doc)
+	if customer_sales_person and customer_sales_person != ctx["sales_person"]:
 		frappe.throw(_("Outlet ini bukan milik Sales Person Anda."), frappe.PermissionError)
 	visit_name = None
 	if store_visit:
@@ -530,9 +536,9 @@ def invoice(
 				"cost_center": frappe.get_cached_value("Company", company, "cost_center"),
 				"custom_sfa_uuid": str(uuid),
 				"custom_sfa_canvass_session": session_doc.name,
-				"custom_sfa_sales_person": ctx["sales_person"],
 				"custom_sfa_store_visit": visit_name,
 				"custom_sfa_client_created_at": parse_client_datetime(client_created_at) or now_datetime(),
+				"sales_team": [sales_team_row(ctx["sales_person"])],
 				"items": rows,
 			}
 		)
@@ -597,10 +603,8 @@ def create_return(
 		frappe.throw(_("Sales Invoice tidak berada pada sesi canvass yang diminta."), frappe.ValidationError)
 	session_doc = _resolve_open_session(ctx, session_name)
 	customer_doc = check_customer_scope(original.customer)
-	if (
-		customer_doc.get("custom_sfa_sales_person")
-		and customer_doc.custom_sfa_sales_person != ctx["sales_person"]
-	):
+	customer_sales_person = get_sales_person(customer_doc)
+	if customer_sales_person and customer_sales_person != ctx["sales_person"]:
 		frappe.throw(_("Outlet ini bukan milik Sales Person Anda."), frappe.PermissionError)
 	original_items = {}
 	for row in original.get("items") or []:
@@ -720,8 +724,8 @@ def create_return(
 				"cost_center": frappe.get_cached_value("Company", company, "cost_center"),
 				"custom_sfa_uuid": str(uuid),
 				"custom_sfa_canvass_session": session_doc.name,
-				"custom_sfa_sales_person": ctx["sales_person"],
 				"custom_sfa_client_created_at": parse_client_datetime(client_created_at) or now_datetime(),
+				"sales_team": [sales_team_row(ctx["sales_person"])],
 				"items": return_rows,
 			}
 		)
@@ -813,6 +817,7 @@ def history(limit=50):
 			order_by="creation desc",
 			limit=limit,
 		)
+		attach_sales_person("Sales Invoice", invoices, customer_fallback=True)
 	return success(
 		{
 			"sessions": sessions,
@@ -833,7 +838,7 @@ def _parsed_items_signature(parsed_items):
 def _stock_entry_signature(doc):
 	return {
 		"session": doc.get("custom_sfa_canvass_session"),
-		"purpose": doc.get("custom_sfa_purpose"),
+		"purpose": canvass_purpose_for_stock_entry(doc),
 		"from_warehouse": doc.from_warehouse,
 		"to_warehouse": doc.to_warehouse,
 		"items": sorted((row.item_code, round(flt(row.qty), 6), row.uom or "") for row in doc.get("items") or []),
@@ -911,16 +916,18 @@ def _build_stock_entry(uuid, session_doc, purpose, warehouse, items, remarks=Non
 				),
 				frappe.ValidationError,
 			)
+	stock_entry_type = stock_entry_type_for_purpose(purpose)
+	if not stock_entry_type:
+		frappe.throw(_("Purpose canvass harus Load atau Return."), frappe.ValidationError)
 	payload = {
 		"doctype": "Stock Entry",
-		"stock_entry_type": "Material Transfer",
+		"stock_entry_type": stock_entry_type,
 		"purpose": "Material Transfer",
 		"company": company,
 		"from_warehouse": from_warehouse,
 		"to_warehouse": to_warehouse,
 		"custom_sfa_uuid": str(uuid),
 		"custom_sfa_canvass_session": session_doc.name,
-		"custom_sfa_purpose": purpose,
 		"items": rows,
 	}
 	if remarks:

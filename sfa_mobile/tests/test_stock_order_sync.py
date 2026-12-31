@@ -153,9 +153,12 @@ class SFAStage3TestCase(SFATestCase):
 		frappe.set_user("Administrator")
 		try:
 			for name in frappe.get_all(
-				"Sales Order",
-				filters={"custom_sfa_sales_person": ["in", [cls.sp_sales1, cls.sp_sales2, cls.sp_sales_b]]},
-				pluck="name",
+				"Sales Team",
+				filters={
+					"parenttype": "Sales Order",
+					"sales_person": ["in", [cls.sp_sales1, cls.sp_sales2, cls.sp_sales_b]],
+				},
+				pluck="parent",
 			):
 				try:
 					doc = frappe.get_doc("Sales Order", name)
@@ -375,14 +378,15 @@ class TestOrderApi(SFAStage3TestCase):
 		super().setUp()
 		frappe.set_user("Administrator")
 		for name in frappe.get_all(
-			"Sales Order",
+			"Sales Team",
 			filters={
-				"custom_sfa_sales_person": [
+				"parenttype": "Sales Order",
+				"sales_person": [
 					"in",
 					[self.sp_sales1, self.sp_sales2, self.sp_sales_b],
-				]
+				],
 			},
-			pluck="name",
+			pluck="parent",
 		):
 			try:
 				doc = frappe.get_doc("Sales Order", name)
@@ -417,7 +421,7 @@ class TestOrderApi(SFAStage3TestCase):
 		if frappe.get_meta("Sales Order").has_field("workflow_state"):
 			self.assertEqual(so["workflow_state"], "Draf")
 		self.assertEqual(so["custom_sfa_uuid"], uid)
-		self.assertEqual(so["custom_sfa_sales_person"], self.sp_sales1)
+		self.assertEqual(so["sales_person"], self.sp_sales1)
 		self.assertEqual(so["customer"], self.customer_a1)
 		self.assertEqual(so["set_warehouse"], self.wh_a)
 		self.assertAlmostEqual(so["grand_total"], 54000.0)

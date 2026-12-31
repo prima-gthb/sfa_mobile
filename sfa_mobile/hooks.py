@@ -39,6 +39,20 @@ auth_hooks = [
 	"sfa_mobile.utils.security.validate_sfa_mobile_request",
 ]
 
+# Permission hooks
+# ----------------
+permission_query_conditions = {
+	"Customer": "sfa_mobile.utils.sales_team.sales_team_permission_query",
+	"Sales Order": "sfa_mobile.utils.sales_team.sales_team_permission_query",
+	"Sales Invoice": "sfa_mobile.utils.sales_team.sales_team_permission_query",
+}
+
+has_permission = {
+	"Customer": "sfa_mobile.utils.sales_team.sales_team_has_permission",
+	"Sales Order": "sfa_mobile.utils.sales_team.sales_team_has_permission",
+	"Sales Invoice": "sfa_mobile.utils.sales_team.sales_team_has_permission",
+}
+
 # Document Events
 # ---------------
 doc_events = {

@@ -13,7 +13,8 @@ from erpnext.setup.utils import get_exchange_rate
 from erpnext.stock.doctype.price_list.price_list import get_price_list_details
 from erpnext.stock.get_item_details import get_item_details
 
-from sfa_mobile.utils.context import get_employee_for_user, get_user_context, require_user_permissions
+from sfa_mobile.utils.context import get_user_context, require_user_permissions
+from sfa_mobile.utils.native_fields import shape_warehouse_row
 
 ITEM_SYNC_FIELDS = [
 	"name",
@@ -30,7 +31,7 @@ ITEM_SYNC_FIELDS = [
 	"image",
 ]
 
-WAREHOUSE_FIELDS = ["name", "warehouse_name", "company", "custom_sfa_is_vehicle_warehouse"]
+WAREHOUSE_FIELDS = ["name", "warehouse_name", "company", "warehouse_type"]
 
 PRICING_RULE_FIELDS = [
 	"name",
@@ -86,13 +87,16 @@ def get_allowed_warehouses(require=False, company=None, ctx=None):
 		filters = {"is_group": 0, "disabled": 0}
 		if company:
 			filters["company"] = company
-		return frappe.get_all(
-			"Warehouse",
-			filters=filters,
-			fields=WAREHOUSE_FIELDS,
-			order_by="name asc",
-			limit=500,
-		)
+		return [
+			shape_warehouse_row(row)
+			for row in frappe.get_all(
+				"Warehouse",
+				filters=filters,
+				fields=WAREHOUSE_FIELDS,
+				order_by="name asc",
+				limit=500,
+			)
+		]
 	if not allowed:
 		if require:
 			frappe.throw(
@@ -123,7 +127,21 @@ def get_allowed_warehouses(require=False, company=None, ctx=None):
 			_("Tidak ada gudang yang diizinkan untuk akun ini."),
 			frappe.PermissionError,
 		)
-	return warehouses
+	return [shape_warehouse_row(row) for row in warehouses]
+
+
+def default_warehouse_for_user(user=None):
+	user = user or frappe.session.user
+	if not user or user in ("Administrator", "Guest"):
+		return None
+	rows = frappe.get_all(
+		"User Permission",
+		filters={"user": user, "allow": "Warehouse", "is_default": 1},
+		fields=["for_value"],
+		order_by="modified desc",
+		limit=20,
+	)
+	return next((row.for_value for row in rows if row.for_value), None)
 
 
 def resolve_warehouse(warehouse=None, ctx=None, company=None, allowed_warehouses=None):
@@ -139,11 +157,10 @@ def resolve_warehouse(warehouse=None, ctx=None, company=None, allowed_warehouses
 	if not names:
 		frappe.throw(_("Gudang belum diatur untuk akun ini."), frappe.ValidationError)
 	ctx = ctx or get_user_context()
-	employee = ctx.get("employee") or get_employee_for_user(ctx.get("user"))
-	default = (employee or {}).get("custom_sfa_default_warehouse") if isinstance(employee, dict) else getattr(employee, "custom_sfa_default_warehouse", None)
+	default = default_warehouse_for_user(ctx.get("user") or frappe.session.user)
 	if default and default in names:
 		return default
-	non_vehicle = [row["name"] for row in allowed if not cint(row.get("custom_sfa_is_vehicle_warehouse"))]
+	non_vehicle = [row["name"] for row in allowed if not row.get("is_vehicle")]
 	return (non_vehicle or names)[0]
 
 
@@ -233,9 +250,8 @@ def get_stock_for_items(item_codes, warehouses, extra_warehouses=None):
 					"reserved_qty": reserved,
 					"available_qty": available,
 					"projected_qty": projected,
-					"custom_sfa_is_vehicle_warehouse": cint(
-						wh_meta[wh].get("custom_sfa_is_vehicle_warehouse")
-					),
+					"warehouse_type": wh_meta[wh].get("warehouse_type"),
+					"is_vehicle": bool(wh_meta[wh].get("is_vehicle")),
 				}
 			)
 		result[item_code] = {

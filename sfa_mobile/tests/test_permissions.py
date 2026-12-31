@@ -66,7 +66,9 @@ class TestPermissions(SFATestCase):
 				"plc_conversion_rate": 1,
 				"set_warehouse": warehouse,
 				"custom_sfa_uuid": str(uuid.uuid4()),
-				"custom_sfa_sales_person": self.sp_sales1,
+				"sales_team": [
+					{"sales_person": self.sp_sales1, "allocated_percentage": 100}
+				],
 				"items": [
 					{
 						"item_code": item["name"],

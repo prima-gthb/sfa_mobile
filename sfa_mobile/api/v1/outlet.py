@@ -11,6 +11,12 @@ from sfa_mobile.utils.context import (
 )
 from sfa_mobile.utils.geo import has_coordinates, haversine_km, haversine_meters, validate_coordinates
 from sfa_mobile.utils.response import exists, success
+from sfa_mobile.utils.sales_team import (
+	attach_sales_person,
+	get_sales_person,
+	parents_for_sales_persons,
+	scoped_name_filter,
+)
 
 FIELD_ROLES = ("Sales User", "Canvasser")
 LIST_ROLES = ("Sales User", "Canvasser", "Sales Manager")
@@ -33,7 +39,6 @@ CUSTOMER_FIELDS = [
 	"custom_sfa_geo_source",
 	"custom_sfa_geo_updated_at",
 	"custom_sfa_visit_frequency",
-	"custom_sfa_sales_person",
 	"custom_sfa_photo_inside",
 	"custom_sfa_outlet_request",
 ]
@@ -96,7 +101,6 @@ HISTORY_ORDER_FIELDS = [
 	"currency",
 	"grand_total",
 	"rounded_total",
-	"custom_sfa_sales_person",
 	"custom_sfa_store_visit",
 	"creation",
 ]
@@ -116,7 +120,6 @@ HISTORY_INVOICE_FIELDS = [
 	"paid_amount",
 	"is_return",
 	"return_against",
-	"custom_sfa_sales_person",
 	"custom_sfa_store_visit",
 	"creation",
 ]
@@ -222,6 +225,7 @@ def list_outlets(search=None, territory=None, limit=50):
 		order_by="customer_name asc",
 		limit_page_length=min(max(cint(limit) or 50, 1), 200),
 	)
+	attach_sales_person("Customer", rows)
 	return success(rows)
 
 
@@ -230,6 +234,7 @@ def outlet_detail(customer):
 	require_roles(LIST_ROLES)
 	customer_doc = check_customer_scope(customer)
 	data = {"outlet": _doc_data(customer_doc, CUSTOMER_FIELDS)}
+	data["outlet"]["sales_person"] = get_sales_person(customer_doc)
 	if customer_doc.customer_primary_address and frappe.db.exists("Address", customer_doc.customer_primary_address):
 		address = frappe.get_doc("Address", customer_doc.customer_primary_address)
 		data["address"] = {
@@ -278,10 +283,10 @@ def history(customer, limit=25):
 		frappe.throw("Anda tidak memiliki izin melihat riwayat outlet.", frappe.PermissionError)
 
 	order_filters = {"customer": customer, "docstatus": ["<", 2]}
-	invoice_filters = {"customer": customer, "docstatus": ["<", 2]}
 	if scope:
-		order_filters["custom_sfa_sales_person"] = ["in", scope]
-		invoice_filters["custom_sfa_sales_person"] = ["in", scope]
+		order_filters["name"] = scoped_name_filter(
+			parents_for_sales_persons("Sales Order", scope)
+		)
 
 	orders = frappe.get_list(
 		"Sales Order",
@@ -290,35 +295,29 @@ def history(customer, limit=25):
 		order_by="transaction_date desc, creation desc",
 		limit_page_length=limit,
 	)
+	attach_sales_person("Sales Order", orders)
 
-	invoices = frappe.get_list(
+	invoices = frappe.get_all(
 		"Sales Invoice",
-		filters=invoice_filters,
+		filters={"customer": customer, "docstatus": ["<", 2]},
 		fields=existing_fields("Sales Invoice", HISTORY_INVOICE_FIELDS),
 		order_by="posting_date desc, creation desc",
-		limit_page_length=limit,
+		limit=500,
 	)
-	customer_owner = customer_doc.get("custom_sfa_sales_person")
-	if not scope or (customer_owner and customer_owner in scope):
-		fallback_filters = {
-			"customer": customer,
-			"docstatus": ["<", 2],
-			"custom_sfa_sales_person": ["is", "not set"],
-		}
-		fallback_invoices = frappe.get_list(
-			"Sales Invoice",
-			filters=fallback_filters,
-			fields=existing_fields("Sales Invoice", HISTORY_INVOICE_FIELDS),
-			order_by="posting_date desc, creation desc",
-			limit_page_length=limit,
-		)
-		seen = {row["name"] for row in invoices}
-		invoices = invoices + [row for row in fallback_invoices if row["name"] not in seen]
-		invoices.sort(
-			key=lambda row: (str(row.get("posting_date") or ""), str(row.get("creation") or "")),
-			reverse=True,
-		)
-		invoices = invoices[:limit]
+	attach_sales_person("Sales Invoice", invoices)
+	if scope:
+		customer_owner = get_sales_person(customer_doc)
+		invoices = [
+			row
+			for row in invoices
+			if row.get("sales_person") in scope
+			or (not row.get("sales_person") and customer_owner in scope)
+		]
+	invoices.sort(
+		key=lambda row: (str(row.get("posting_date") or ""), str(row.get("creation") or "")),
+		reverse=True,
+	)
+	invoices = invoices[:limit]
 
 	return success(
 		{
@@ -505,7 +504,6 @@ def _create_customer_from_request(req):
 			"custom_sfa_geo_accuracy": req.accuracy,
 			"custom_sfa_geo_source": "NOO",
 			"custom_sfa_geo_updated_at": now_datetime(),
-			"custom_sfa_sales_person": req.sales_person,
 			"custom_sfa_outlet_request": req.name,
 			"sales_team": [{"sales_person": req.sales_person, "allocated_percentage": 100}],
 		}
@@ -628,7 +626,8 @@ def create_geo_tag(
 		return exists(_doc_data(doc, GEO_TAG_FIELDS))
 
 	customer_doc = check_customer_scope(customer)
-	if customer_doc.get("custom_sfa_sales_person") and customer_doc.custom_sfa_sales_person != ctx["sales_person"]:
+	customer_sales_person = get_sales_person(customer_doc)
+	if customer_sales_person and customer_sales_person != ctx["sales_person"]:
 		frappe.throw("Outlet ini bukan milik Sales Person Anda.", frappe.PermissionError)
 	lat, lng = validate_coordinates(latitude, longitude)
 	doc = frappe.get_doc(

@@ -6,18 +6,8 @@ from sfa_mobile.utils.context import (
 	get_employee_for_user,
 	get_sales_person_for_employee,
 )
+from sfa_mobile.utils.sales_team import attach_sales_person, parents_for_sales_persons
 from sfa_mobile.utils.security import revoke_mobile_tokens
-
-
-def _owned_customers(sales_person):
-	if not sales_person:
-		return []
-	return frappe.get_all(
-		"Customer",
-		filters={"custom_sfa_sales_person": sales_person},
-		pluck="name",
-		limit=5000,
-	)
 
 
 def _sales_team_customers(sales_person):
@@ -32,18 +22,21 @@ def _sales_team_customers(sales_person):
 
 
 def _customer_names_for_sales_person(sales_person):
-	names = set(_owned_customers(sales_person))
-	names.update(_sales_team_customers(sales_person))
-	return sorted(names)
+	return sorted(set(_sales_team_customers(sales_person)))
 
 
 def receivables_by_customer(sales_person, company=None):
 	if not sales_person:
 		return []
-	owned = _owned_customers(sales_person)
-	or_filters = [["custom_sfa_sales_person", "=", sales_person]]
+	owned = _sales_team_customers(sales_person)
+	invoice_names = parents_for_sales_persons("Sales Invoice", [sales_person])
+	or_filters = []
+	if invoice_names:
+		or_filters.append(["name", "in", invoice_names])
 	if owned:
 		or_filters.append(["customer", "in", owned])
+	if not or_filters:
+		return []
 	filters = {"docstatus": 1, "outstanding_amount": [">", 0], "is_return": 0}
 	if company:
 		filters["company"] = company
@@ -61,19 +54,19 @@ def receivables_by_customer(sales_person, company=None):
 			"outstanding_amount",
 			"grand_total",
 			"currency",
-			"custom_sfa_sales_person",
 		],
 		order_by="due_date asc, customer asc",
 		limit=5000,
 	)
+	attach_sales_person("Sales Invoice", invoices)
 	today = getdate(nowdate())
 	owned_set = set(owned)
 	grouped = {}
 	for row in invoices:
-		if row.get("custom_sfa_sales_person") not in (sales_person, None, ""):
-			if row.customer not in owned_set:
-				continue
-		if row.customer not in owned_set and row.get("custom_sfa_sales_person") != sales_person:
+		invoice_sales_person = row.get("sales_person")
+		if invoice_sales_person not in (sales_person, None, "") and row.customer not in owned_set:
+			continue
+		if row.customer not in owned_set and invoice_sales_person != sales_person:
 			continue
 		item = grouped.setdefault(
 			row.customer,
@@ -182,7 +175,6 @@ def _transfer_customers(customer_names, old_sales_person, new_sales_person):
 	transferred = 0
 	for name in customer_names:
 		doc = frappe.get_doc("Customer", name)
-		doc.set("custom_sfa_sales_person", new_sales_person)
 		if doc.meta.has_field("sales_team"):
 			rows = []
 			seen_new = False

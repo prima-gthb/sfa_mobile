@@ -12,6 +12,12 @@ from sfa_mobile.utils.context import (
 	require_user_permissions,
 	user_permission_docs,
 )
+from sfa_mobile.utils.sales_team import (
+	attach_sales_person,
+	get_customer_sales_person_map,
+	parents_for_sales_persons,
+	scoped_name_filter,
+)
 
 FREQUENCY_DAYS = {
 	"1x/minggu": 7,
@@ -162,11 +168,11 @@ def sales_person_profile(sp_row):
 		employee = frappe.db.get_value(
 			"Employee",
 			sp_row.employee,
-			["name", "employee_name", "user_id", "custom_sfa_user", "company"],
+			["name", "employee_name", "user_id", "company"],
 			as_dict=True,
 		)
 		if employee:
-			user = employee.custom_sfa_user or employee.user_id
+			user = employee.user_id
 	return {
 		"sales_person": sp_row.name,
 		"sales_person_name": sp_row.sales_person_name,
@@ -238,16 +244,7 @@ def get_target_amount(sales_person, from_date, to_date):
 
 
 def _customer_sales_person_map(customers):
-	customers = [c for c in set(customers) if c]
-	if not customers:
-		return {}
-	rows = frappe.get_all(
-		"Customer",
-		filters={"name": ["in", customers]},
-		fields=["name", "custom_sfa_sales_person"],
-		limit=5000,
-	)
-	return {row.name: row.custom_sfa_sales_person for row in rows}
+	return get_customer_sales_person_map(customers)
 
 
 def get_sales_breakdown(from_date, to_date, names):
@@ -274,7 +271,6 @@ def get_sales_breakdown(from_date, to_date, names):
 			"base_grand_total",
 			"grand_total",
 			"posting_date",
-			"custom_sfa_sales_person",
 		],
 		limit=20000,
 	)
@@ -287,25 +283,21 @@ def get_sales_breakdown(from_date, to_date, names):
 			"base_grand_total",
 			"per_billed",
 			"transaction_date",
-			"custom_sfa_sales_person",
 		],
 		limit=20000,
 	)
 	outstanding_invoices = frappe.get_all(
 		"Sales Invoice",
 		filters={"docstatus": 1, "outstanding_amount": [">", 0]},
-		fields=["name", "customer", "outstanding_amount", "custom_sfa_sales_person"],
+		fields=["name", "customer", "outstanding_amount"],
 		limit=20000,
 	)
-	customers = (
-		[row.customer for row in invoices]
-		+ [row.customer for row in orders]
-		+ [row.customer for row in outstanding_invoices]
-	)
-	customer_sp = _customer_sales_person_map(customers)
+	attach_sales_person("Sales Invoice", invoices, customer_fallback=True)
+	attach_sales_person("Sales Order", orders, customer_fallback=True)
+	attach_sales_person("Sales Invoice", outstanding_invoices, customer_fallback=True)
 
 	for invoice in invoices:
-		sp = invoice.custom_sfa_sales_person or customer_sp.get(invoice.customer)
+		sp = invoice.sales_person
 		if sp not in names_set:
 			continue
 		amount = flt(invoice.base_grand_total)
@@ -314,7 +306,7 @@ def get_sales_breakdown(from_date, to_date, names):
 		breakdown[sp]["daily"][day] = breakdown[sp]["daily"].get(day, 0.0) + amount
 
 	for order in orders:
-		sp = order.custom_sfa_sales_person or customer_sp.get(order.customer)
+		sp = order.sales_person
 		if sp not in names_set:
 			continue
 		unbilled = flt(order.base_grand_total) * max(0.0, 100.0 - flt(order.per_billed)) / 100.0
@@ -323,7 +315,7 @@ def get_sales_breakdown(from_date, to_date, names):
 		breakdown[sp]["daily"][day] = breakdown[sp]["daily"].get(day, 0.0) + unbilled
 
 	for invoice in outstanding_invoices:
-		sp = invoice.custom_sfa_sales_person or customer_sp.get(invoice.customer)
+		sp = invoice.sales_person
 		if sp not in names_set:
 			continue
 		breakdown[sp]["outstanding_amount"] += flt(invoice.outstanding_amount)
@@ -926,20 +918,21 @@ def get_alerts(from_date, to_date, names, sales_person=None):
 			)
 
 	# Outlet yang lama tidak dikunjungi
+	customer_names = parents_for_sales_persons("Customer", list(names_set))
 	customers = frappe.get_all(
 		"Customer",
-		filters={"disabled": 0, "custom_sfa_sales_person": ["in", list(names_set)]},
+		filters={"disabled": 0, "name": scoped_name_filter(customer_names)},
 		fields=[
 			"name",
 			"customer_name",
 			"territory",
-			"custom_sfa_sales_person",
 			"custom_sfa_visit_frequency",
 			"custom_sfa_latitude",
 			"custom_sfa_longitude",
 		],
 		limit=2000,
 	)
+	attach_sales_person("Customer", customers)
 	if customers:
 		last_visits = {}
 		for visit in frappe.get_all(
@@ -960,12 +953,12 @@ def get_alerts(from_date, to_date, names, sales_person=None):
 		for customer in customers:
 			frequency = customer.custom_sfa_visit_frequency
 			interval_days = FREQUENCY_DAYS.get(frequency, 7)
-			last_date = last_visits.get((customer.name, customer.custom_sfa_sales_person))
+			last_date = last_visits.get((customer.name, customer.sales_person))
 			days_since = (today - last_date).days if last_date else None
 			if last_date and days_since <= interval_days:
 				continue
 			counts["stale_outlet"] += 1
-			sp = customer.custom_sfa_sales_person
+			sp = customer.sales_person
 			alerts.append(
 				{
 					"type": "outlet",
@@ -1084,9 +1077,10 @@ def get_dashboard(ctx, period="today", from_date=None, to_date=None):
 			order_by="checkin_time desc",
 			limit=5,
 		)
+		recent_order_names = parents_for_sales_persons("Sales Order", [sp])
 		recent_orders = frappe.get_all(
 			"Sales Order",
-			filters={"custom_sfa_sales_person": sp},
+			filters={"name": scoped_name_filter(recent_order_names)},
 			fields=existing_fields(
 				"Sales Order",
 				[
@@ -1105,6 +1099,7 @@ def get_dashboard(ctx, period="today", from_date=None, to_date=None):
 			order_by="modified desc",
 			limit=5,
 		)
+		attach_sales_person("Sales Order", recent_orders)
 		return {
 			"period": {
 				"period": resolved["period"],

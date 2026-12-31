@@ -1,11 +1,12 @@
 import frappe
-from frappe.utils import cint, get_datetime, get_first_day, get_last_day, now_datetime
+from frappe.utils import cint, get_datetime, get_first_day, get_last_day, getdate, now_datetime
 
 from sfa_mobile.api.v1.common import as_bool, get_user_context, server_time
 from sfa_mobile.utils.attendance import is_clocked_in, latest_attendance
 from sfa_mobile.utils.context import require_roles
 from sfa_mobile.utils.dates import parse_client_datetime
 from sfa_mobile.utils.geo import validate_coordinates
+from sfa_mobile.utils.hrms import ensure_shift_assignment
 from sfa_mobile.utils.response import exists, success
 
 FIELD_ROLES = ("Sales User", "Canvasser")
@@ -24,6 +25,8 @@ def _checkin_dict(doc):
 		"custom_sfa_is_mock_location": doc.get("custom_sfa_is_mock_location"),
 		"custom_sfa_sales_person": doc.get("custom_sfa_sales_person"),
 		"custom_sfa_uuid": doc.get("custom_sfa_uuid"),
+		"shift": doc.get("shift"),
+		"offshift": cint(doc.get("offshift")),
 	}
 
 
@@ -89,12 +92,16 @@ def checkin(
 	if is_clocked_in(employee):
 		frappe.throw("Anda sudah absen masuk. Silakan absen pulang terlebih dahulu.")
 	lat, lng = validate_coordinates(latitude, longitude)
+	log_time = parse_client_datetime(device_time) or now_datetime()
+	ensure_shift_assignment(
+		employee, company=ctx.get("company"), start_date=getdate(log_time)
+	)
 	doc = frappe.get_doc(
 		{
 			"doctype": "Employee Checkin",
 			"employee": employee,
 			"log_type": "IN",
-			"time": parse_client_datetime(device_time) or now_datetime(),
+			"time": log_time,
 			"device_id": device_id,
 			"latitude": lat,
 			"longitude": lng,
@@ -128,12 +135,16 @@ def checkout(
 	if not is_clocked_in(employee):
 		frappe.throw("Anda belum absen masuk.")
 	lat, lng = validate_coordinates(latitude, longitude)
+	log_time = parse_client_datetime(device_time) or now_datetime()
+	ensure_shift_assignment(
+		employee, company=ctx.get("company"), start_date=getdate(log_time)
+	)
 	doc = frappe.get_doc(
 		{
 			"doctype": "Employee Checkin",
 			"employee": employee,
 			"log_type": "OUT",
-			"time": parse_client_datetime(device_time) or now_datetime(),
+			"time": log_time,
 			"device_id": device_id,
 			"latitude": lat,
 			"longitude": lng,

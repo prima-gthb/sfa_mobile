@@ -18,21 +18,13 @@ def get_employee_for_user(user=None):
 	user = user or frappe.session.user
 	if not user or user in ("Guest",):
 		return None
-	fields = ["name", "employee_name", "company", "user_id", "custom_sfa_user"]
-	employee = frappe.db.get_value(
+	fields = ["name", "employee_name", "company", "user_id"]
+	return frappe.db.get_value(
 		"Employee",
-		{"custom_sfa_user": user, "status": "Active"},
+		{"user_id": user, "status": "Active"},
 		fields,
 		as_dict=True,
 	)
-	if not employee:
-		employee = frappe.db.get_value(
-			"Employee",
-			{"user_id": user, "status": "Active"},
-			fields,
-			as_dict=True,
-		)
-	return employee
 
 
 def get_sales_person_for_employee(employee):

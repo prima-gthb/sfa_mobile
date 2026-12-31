@@ -18,6 +18,7 @@ MOBILE_DESK_ONLY_PATHS = (
 	"sfa_mobile.api.v1.order.close",
 	"sfa_mobile.api.v1.stock_count.",
 	"sfa_mobile.api.v1.offboarding.",
+	"sfa_mobile.api.v1.monitoring.",
 )
 
 _MOBILE_DESK_ONLY_MESSAGE = "Aksi persetujuan, supervisi, atau rekonsiliasi hanya dapat dilakukan di Desk Frappe."

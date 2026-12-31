@@ -184,7 +184,7 @@ class SFAStage4TestCase(SFATestCase):
 			qty=1,
 			custom_sales_person=cls.sp_sales1,
 		)
-		# Faktur tanpa custom_sfa_sales_person -> atribusi dari Customer (fallback)
+		# Faktur tanpa Sales Team -> atribusi dari Customer (fallback)
 		cls.inv_fallback = cls._make_invoice(
 			"customer_a2",
 			cls.sp_sales1,
@@ -381,7 +381,6 @@ class SFAStage4TestCase(SFATestCase):
 				"selling_price_list": "Standard Selling",
 				"price_list_currency": cls.company_currency,
 				"plc_conversion_rate": 1,
-				"custom_sfa_sales_person": custom_sales_person,
 				"items": [
 					{
 						"item_code": cls.bill_item,
@@ -395,6 +394,14 @@ class SFAStage4TestCase(SFATestCase):
 				],
 			}
 		)
+		if custom_sales_person:
+			doc.append(
+				"sales_team",
+				{
+					"sales_person": custom_sales_person,
+					"allocated_percentage": 100,
+				},
+			)
 		doc.insert()
 		doc.submit()
 		cls.invoices.append(
@@ -470,9 +477,11 @@ class SFAStage4TestCase(SFATestCase):
 				"selling_price_list": "Standard Selling",
 				"price_list_currency": cls.company_currency,
 				"plc_conversion_rate": 1,
-				"custom_sfa_sales_person": sales_person,
 				"custom_sfa_store_visit": store_visit,
 				"custom_sfa_uuid": str(uuid.uuid4()),
+				"sales_team": [
+					{"sales_person": sales_person, "allocated_percentage": 100}
+				],
 				"items": [
 					{
 						"item_code": cls.bill_item,
@@ -551,16 +560,23 @@ class SFAStage4TestCase(SFATestCase):
 				frappe.delete_doc("Payment Entry", name, ignore_permissions=True, force=True)
 			except Exception:
 				pass
-		for name in frappe.get_all(
-			"Sales Invoice",
-			filters={
-				"custom_sfa_sales_person": [
-					"in",
-					[cls.sp_sales1, cls.sp_sales2, cls.sp_sales_b, cls.sp_canvasser4],
-				]
-			},
-			pluck="name",
-		) or []:
+		scoped_sales_persons = [
+			cls.sp_sales1,
+			cls.sp_sales2,
+			cls.sp_sales_b,
+			cls.sp_canvasser4,
+		]
+		for name in set(
+			frappe.get_all(
+				"Sales Team",
+				filters={
+					"parenttype": "Sales Invoice",
+					"sales_person": ["in", scoped_sales_persons],
+				},
+				pluck="parent",
+			)
+			or []
+		):
 			try:
 				doc = frappe.get_doc("Sales Invoice", name)
 				if doc.docstatus == 1:
@@ -579,14 +595,12 @@ class SFAStage4TestCase(SFATestCase):
 			except Exception:
 				pass
 		for name in frappe.get_all(
-			"Sales Order",
+			"Sales Team",
 			filters={
-				"custom_sfa_sales_person": [
-					"in",
-					[cls.sp_sales1, cls.sp_sales2, cls.sp_sales_b, cls.sp_canvasser4],
-				]
+				"parenttype": "Sales Order",
+				"sales_person": ["in", scoped_sales_persons],
 			},
-			pluck="name",
+			pluck="parent",
 		) or []:
 			try:
 				doc = frappe.get_doc("Sales Order", name)

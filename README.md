@@ -848,3 +848,252 @@ Rollback:
   perlu diproses/dibatalkan sebelum rollback kode karena kode lama langsung submit retur. Nomor bukti
   pembayaran yang sudah terbit tetap unik di `tabSeries`; rollback tidak menghapus dokumen Payment
   Entry. Backup site sebelum migrate wajib untuk rollback penuh bila diperlukan.
+
+## Pengerasan anti-fraud — Tahap 5 (selesai): pengurangan custom field
+
+Tahap ini memindahkan data ke fitur native ERPNext/HRMS/Frappe tanpa mengubah core.
+UUID idempotensi (`custom_sfa_uuid` pada Sales Order, Sales Invoice, Payment Entry,
+Stock Entry, Employee Checkin, dan UUID Canvass Session/Outlet Request/Geo Tag/Route
+Plan/Stock Reconciliation) tetap dipertahankan.
+
+### Pemetaan field yang dihapus
+
+| Field lama | Pengganti native | Catatan migrasi |
+|---|---|---|
+| `Employee.custom_sfa_user` | `Employee.user_id` | Patch menyalin nilai; konflik dengan `user_id` lama dicatat ke Error Log dan nilai lama SFA dipertahankan. |
+| `Employee.custom_sfa_default_warehouse` | `User Permission` Warehouse dengan `is_default=1` | Patch membuat/menandai permission default untuk user Employee; default Warehouse lain milik user yang sama dilepas. |
+| `Warehouse.custom_sfa_is_vehicle_warehouse` | `Warehouse.warehouse_type` = `Vehicle` | Patch membuat Warehouse Type `Vehicle` lalu mengisi `warehouse_type` untuk gudang bertanda kendaraan. |
+| `Stock Entry.custom_sfa_purpose` | `Stock Entry Type` `SFA Canvass Load` / `SFA Canvass Return` | Kedua tipe memakai purpose native `Material Transfer`; API mengembalikan `canvass_purpose` turunan. |
+| `Customer.custom_sfa_sales_person` | `Customer.sales_team` | Patch menambah baris Sales Team 100% untuk setiap customer lama yang punya nilai. |
+| `Sales Order.custom_sfa_sales_person` | `Sales Order.sales_team` | Patch menambah baris Sales Team untuk dokumen lama. |
+| `Sales Invoice.custom_sfa_sales_person` | `Sales Invoice.sales_team` | Patch menambah baris Sales Team untuk dokumen lama; fallback atribusi Customer tetap dipakai untuk invoice tanpa Sales Team. |
+
+Field `custom_sfa_sales_person` **tetap dipertahankan** di `Payment Entry` dan
+`Employee Checkin` karena kedua DocType native tersebut tidak memiliki child table
+`Sales Team`; menghapusnya akan menghilangkan scope/atribusi yang tidak punya padanan
+native. Field lain di luar daftar di atas tidak diubah.
+
+### Keamanan scope Sales Person
+
+Frappe `User Permission` pada `Sales Person` hanya memeriksa link langsung pada query
+list; child table `Sales Team` tidak difilter otomatis oleh query list. Karena itu
+`hooks.py` memasang:
+
+- `permission_query_conditions` untuk `Customer`, `Sales Order`, `Sales Invoice` →
+  `sfa_mobile.utils.sales_team.sales_team_permission_query` (SQL `exists` ke `tabSales Team`).
+- `has_permission` untuk ketiga DocType yang sama →
+  `sfa_mobile.utils.sales_team.sales_team_has_permission` (menolak dokumen tanpa baris
+  `Sales Team` atau dengan Sales Person di luar izin user).
+
+Sebelum menghapus field lama, patch `sfa_mobile.patches.migrate_stage5_native_fields`
+menjalankan preflight `_assert_sales_team_permission_safe()`: memastikan DocType punya
+tabel `Sales Team`, field `Sales Team.sales_person` ada, kedua hook permission aktif,
+dan semua dokumen lama dengan `custom_sfa_sales_person` sudah punya baris Sales Team
+yang cocok. Bila gagal, patch berhenti dan field lama tidak dihapus.
+
+Dokumen lama yang sudah tidak punya nilai `custom_sfa_sales_person` dan tidak punya baris
+`Sales Team` akan tersembunyi bagi user ber-Sales Person permission sampai admin mengisi
+Sales Team-nya (sengaja strict agar tidak ada kebocoran lintas sales).
+
+Kode API memakai helper `utils/sales_team.py` (`get_sales_person`, `attach_sales_person`,
+`parents_for_sales_persons`, `customers_for_sales_person`) dan
+`utils/native_fields.py` (`is_vehicle_warehouse_name`, `stock_entry_type_for_purpose`,
+`canvass_purpose_for_stock_entry`). Respons API kini mengirim field native `sales_person`
+(hasil turunan Sales Team), `warehouse_type`/`is_vehicle`, dan `canvass_purpose` untuk
+Stock Entry canvass.
+
+### File berubah
+
+- `sfa_mobile/fixtures/custom_field.json` — menghapus 7 custom field lama; urutan
+  `insert_after` disesuaikan.
+- `sfa_mobile/hooks.py` — hook `permission_query_conditions` dan `has_permission`.
+- `sfa_mobile/setup.py` — `ensure_native_records()` pada `after_install`/`apply_setup`.
+- `sfa_mobile/patches.txt` + `sfa_mobile/patches/migrate_stage5_native_fields.py` — patch migrasi idempotent.
+- `sfa_mobile/utils/sales_team.py` (baru), `sfa_mobile/utils/native_fields.py` (baru).
+- `sfa_mobile/utils/context.py`, `catalog.py`, `canvass.py`, `supervision.py`, `offboarding.py`.
+- `sfa_mobile/api/v1/order.py`, `billing.py`, `outlet.py`, `canvass.py`, `sync.py`, `visit.py`, `route.py`.
+- `sfa_mobile/sfa_mobile/doctype/canvass_session/canvass_session.py`,
+  `sfa_mobile/sfa_mobile/doctype/store_visit/store_visit.py`.
+- Test: `sfa_mobile/tests/test_stage5_native_fields.py` (baru) dan penyesuaian test lama
+  (`base.py`, `test_canvass.py`, `test_billing_supervision.py`, `test_stage4_antifraud.py`,
+  `test_stock_order_sync.py`, `test_outlet_api.py`, `test_field_audit.py`,
+  `test_visit_api.py`, `test_permissions.py`).
+
+### Test baru
+
+`sfa_mobile/tests/test_stage5_native_fields.py` (7 test):
+
+- Positif: custom field lama sudah tidak ada di Meta; UUID tetap ada; Warehouse Type
+  `Vehicle` dan dua Stock Entry Type tersedia; patch `execute()` ulang idempotent;
+  `Employee.user_id` dipakai context dan default warehouse dibaca dari
+  `User Permission.is_default`; tanpa default, gudang non-kendaraan dipilih; Sales Team
+  dapat dibaca sebagai primary sales person; scope Sales Team mengizinkan sales pemilik
+  melihat Customer/Sales Order/Sales Invoice.
+- Negatif: sales lain tidak melihat dokumen lewat `frappe.get_list` (jalur REST list),
+  `has_permission`/`check_permission` menolak akses langsung, customer tanpa Sales Team
+  ditolak untuk user ber-Sales Person permission, query condition tidak memuat Sales
+  Person lain, dan mutasi generic REST `/api/resource/Sales Order/<name>` tetap diblokir.
+- Patch helper: `_ensure_sales_team_row` menambah baris Sales Team untuk dokumen lama dan
+  idempotent saat diulang; `_set_default_warehouse_permission` membuat/menandai User
+  Permission default.
+
+Test backend tidak dapat dijalankan di lingkungan ini karena bench/Frappe/ERPNext tidak
+terpasang; `python3 -m compileall sfa_mobile` bersih.
+
+### `bench migrate`
+
+1. Backup site: `bench --site <site> backup --with-files`.
+2. Deploy kode lalu `bench --site <site> migrate`. Patch
+   `sfa_mobile.patches.migrate_stage5_native_fields` berjalan di `post_model_sync`:
+   membuat Warehouse Type dan Stock Entry Type, memigrasikan data, memverifikasi hook
+   permission dan kelengkapan Sales Team, lalu menghapus 7 Custom Field lama.
+3. `bench --site <site> clear-cache`, restart web/worker/RQ.
+4. Verifikasi di Desk/console:
+   - `Custom Field` untuk 7 nama lama tidak ada; `Sales Order`/`Sales Invoice` masih
+     punya `custom_sfa_uuid`.
+   - `Warehouse Type` `Vehicle` dan `Stock Entry Type` `SFA Canvass Load`/`SFA Canvass Return` ada.
+   - `User Permission` Warehouse default untuk employee lama terisi.
+   - Sales Team Customer/Sales Order/Sales Invoice lama terisi.
+   - Sebagai sales user, `frappe.get_list` hanya mengembalikan dokumen dengan Sales Team miliknya.
+5. Deploy Flutter Tahap 5 bersamaan; aplikasi versi baru membaca `sales_person`,
+   `warehouse_type`/`is_vehicle`, dan `canvass_purpose` (model lama masih menerima
+   fallback key legacy bila ada).
+
+### Rollback
+
+- **Rollback penuh data**: restore backup site yang diambil sebelum migrate
+  (`bench --site <site> restore ... --with-files`), lalu deploy kode versi sebelumnya.
+  Ini mengembalikan 7 field khusus beserta kolom datanya.
+- **Rollback kode tanpa restore backup**: `git revert <commit-tahap-fraud-5>`, deploy ulang,
+  lalu `bench --site <site> migrate`. Fixture lama akan membuat kembali Custom Field kosong;
+  kode lama membutuhkan nilai field lama, jadi lakukan backfill dari data native
+  (`Employee.user_id`, `User Permission` default Warehouse, `Warehouse.warehouse_type`,
+  Stock Entry Type canvass, Sales Team Customer/Sales Order/Sales Invoice) sebelum trafik
+  lapangan diarahkan ke versi lama. Warehouse Type dan Stock Entry Type native tidak
+  berbahaya bila ditinggalkan.
+- Data Payment Entry/Employee Checkin `custom_sfa_sales_person` tidak berubah pada rollback.
+  Antrean offline HP tetap aman karena UUID tidak dihapus.
+
+## Pengerasan anti-fraud — Tahap 6 (Monitoring, Notification, HRMS)
+
+Tahap 6 menutup kebutuhan monitoring supervisor dan integrasi HRMS tanpa menambah
+DocType inti baru:
+
+- **7 metrik monitoring** di `utils/monitoring.py`:
+  1. retur per sales,
+  2. kunjungan luar radius,
+  3. order akhir bulan vs retur awal bulan,
+  4. outlet baru tanpa repeat order,
+  5. aging piutang per sales,
+  6. selisih setoran,
+  7. pisah nota.
+  Metrik tersedia lewat `api/v1/monitoring.py` (`definitions`, `summary`, `metric`)
+  yang **Desk-only**; semua endpoint prefix `sfa_mobile.api.v1.monitoring.` masuk
+  `MOBILE_DESK_ONLY_PATHS` sehingga token mobile ditolak. Scope `Sales Manager`
+  tetap dibatasi User Permission subtree `Sales Person`; role keuangan/gudang
+  (`Accounts User`, `Accounts Manager`, `Stock Manager`, `System Manager`) melihat
+  seluruh sales.
+- **Notification native Frappe** (`monitoring_setup.ensure_monitoring_notifications`):
+  Sales Order eskalasi, retur menunggu supervisor, kunjungan perlu review, outlet
+  request baru, selisih setoran canvass, dan Stock Reconciliation menunggu
+  persetujuan. Semua memakai channel `System Notification` (tanpa ketergantungan
+  konfigurasi email) dengan recipient role.
+- **Assignment Rule native Frappe** (`monitoring_setup.ensure_monitoring_assignment_rules`):
+  Round Robin untuk Sales Order eskalasi, retur supervisor, Outlet Request,
+  Stock Reconciliation, dan selisih setoran; semua hari aktif, user diambil dari
+  role aktif (fallback Administrator bila belum ada user role agar rule tidak
+  gagal validasi).
+- **Insights** (`monitoring_setup.ensure_insights_monitoring`): bila app Insights terpasang,
+  setup membuat workbook `SFA Monitoring Anti-Fraud` berisi 7 native SQL query
+  (`is_native_query=1`, `data_source="Site DB"`), 7 Table chart, dan dashboard
+  `SFA Monitoring Anti-Fraud` (jendela 30 hari via `curdate()`). Bila Insights
+  tidak terpasang, setup melewati bagian ini tanpa menggagalkan migrate.
+- **HRMS**:
+  - `utils/hrms.py::ensure_field_shift` membuat Shift Type `SFA Field`
+    (`Strictly based on Log Type in Employee Checkin`, auto attendance nonaktif).
+  - `ensure_shift_assignment` membuat `Shift Assignment` aktif **submitted** agar
+    `Employee Checkin.fetch_shift()` HRMS mengisi `shift` dan `offshift=0`;
+    dipanggil lazily oleh API `attendance.checkin`/`checkout`.
+  - `ensure_expense_claim_types` membuat Expense Claim Type `Biaya Lapangan`
+    dengan akun Expense default per company.
+  - `api/v1/expense.py`: `options`, `create_claim`, `list_claims`, `detail` untuk
+    Sales User/Canvasser dengan validasi server (jenis biaya, nominal > 0, tanggal
+    tidak di masa depan, maksimal 20 baris), UUID idempotent, approver Sales
+    Manager, dan draft approval `Draft` (approval/posting tetap di Desk HRMS).
+    Operasi offline `expense_claim` didispatch oleh `api/v1/sync.py`.
+  - Custom field `Expense Claim-custom_sfa_uuid` ditambahkan di fixture untuk
+    idempotensi; Sales Manager mendapat Custom DocPerm read/write/submit Expense
+    Claim.
+
+### File berubah (Tahap 6)
+
+- Baru: `sfa_mobile/utils/monitoring.py`, `sfa_mobile/utils/monitoring_setup.py`,
+  `sfa_mobile/utils/hrms.py`, `sfa_mobile/api/v1/monitoring.py`,
+  `sfa_mobile/api/v1/expense.py`, `sfa_mobile/tests/test_stage6_monitoring.py`.
+- Diubah: `sfa_mobile/setup.py` (hook setup Tahap 6 + permission Expense Claim
+  Sales Manager), `sfa_mobile/utils/security.py` (monitoring Desk-only),
+  `sfa_mobile/api/v1/attendance.py` (Shift Assignment + respons `shift`/`offshift`),
+  `sfa_mobile/api/v1/sync.py` (dispatch `expense_claim`),
+  `sfa_mobile/fixtures/custom_field.json` (`Expense Claim-custom_sfa_uuid`),
+  `sfa_mobile/tests/test_field_readiness.py` (token mobile ditolak di endpoint
+  monitoring).
+
+### Test positif dan negatif
+
+`sfa_mobile/tests/test_stage6_monitoring.py` mencakup:
+
+- **Positif**: tujuh metrik menghitung data uji (retur, kunjungan luar radius,
+  order akhir bulan vs retur awal bulan, outlet baru tanpa repeat, aging piutang,
+  selisih setoran, pisah nota); scope supervisor hanya melihat Sales Person
+  subtree-nya; Notification dan Assignment Rule idempotent serta kondisi Sales
+  Order terpicu (`preview_meets_condition` dan `apply_assign` membuat ToDo);
+  Shift Type `SFA Field` dan satu Shift Assignment aktif membuat Employee
+  Checkin memakai shift (`offshift=0`); Expense Claim offline idempotent,
+  tersimpan lewat `sync.push`, dan dapat di-approve Sales Manager di Desk;
+  workbook Insights berisi 7 query native + 7 chart + dashboard dan idempotent.
+- **Negatif**: Sales Manager ditolak melihat Sales Person di luar subtree;
+  Sales User ditolak memanggil endpoint monitoring; token mobile ditolak untuk
+  path monitoring (ditambahkan ke test `test_field_readiness.py`); Expense Claim
+  dengan UUID milik employee lain ditolak, nominal negatif dan tanggal masa depan
+  ditolak; Sales User ditolak menyimpan approval Expense Claim (harus Desk);
+  mutasi REST generik `/api/resource/Expense Claim/<name>` diblokir oleh guard
+  mobile generik; bila Insights tidak terpasang, setup mengembalikan `None`.
+
+Test backend belum dapat dijalankan di lingkungan ini karena `bench`, `frappe`,
+`erpnext`, dan `hrms` tidak terpasang; `python3 -m compileall -q sfa_mobile`
+bersih.
+
+### `bench migrate`
+
+1. Backup site: `bench --site <site> backup --with-files`.
+2. Deploy kode lalu `bench --site <site> migrate`. Fixture menambahkan
+   `Expense Claim-custom_sfa_uuid`; `after_migrate` menjalankan
+   `_apply_stage6_setup()`:
+   - membuat/memperbarui 6 Notification dan 5 Assignment Rule;
+   - membuat Shift Type `SFA Field` dan Expense Claim Type `Biaya Lapangan`;
+   - membuat workbook/query/chart/dashboard Insights bila Insights terpasang;
+   - menambah Custom DocPerm Expense Claim untuk Sales Manager.
+3. `bench --site <site> clear-cache`, restart web/worker/RQ.
+4. Verifikasi di Desk:
+   - Role `Sales Manager` membuka endpoint/SQL monitoring; token mobile ditolak.
+   - Notification & Assignment Rule `SFA ...` ada dan aktif; kolom `Assignment Days`
+     berisi 7 hari.
+   - Shift Type `SFA Field` ada; Employee Checkin baru memiliki `shift` terisi.
+   - Expense Claim Type `Biaya Lapangan` memiliki akun Expense per company;
+     pengajuan muncul sebagai Draft dengan `expense_approver`.
+   - Jika Insights terpasang, workbook `SFA Monitoring Anti-Fraud` berisi 7 query
+     native dan dashboard 1 halaman.
+
+### Rollback
+
+- **Data**: restore backup site sebelum migrate bila perlu mengembalikan data
+  Notification/Assignment Rule/Expense Claim Type/workbook Insights.
+- **Kode**: `git revert <commit-tahap-6>` lalu `bench --site <site> migrate`.
+  Setup idempotent dapat dijalankan ulang; dokumen native yang sudah dibuat
+  (Notification, Assignment Rule, Shift Type, Expense Claim Type, workbook
+  Insights) aman dibiarkan atau dihapus manual dari Desk. Jangan hapus
+  `Expense Claim` yang sudah diajukan; field `custom_sfa_uuid` dapat dipertahankan
+  untuk mencegah duplikasi saat rollback/migrate ulang.
+- Antrean offline `expense_claim` di HP tidak dihapus oleh rollback server; setelah
+  server kembali ke kode yang mendukung Tahap 6, antrean akan diproses dengan UUID
+  yang sama tanpa duplikat.

@@ -106,14 +106,14 @@ class SFACanvassTestCase(SFATestCase):
 
 	@classmethod
 	def _create_warehouse(cls, label, vehicle=False):
-		doc = frappe.get_doc(
-			{
-				"doctype": "Warehouse",
-				"warehouse_name": f"_Test SFA CVWH {label} {cls.suffix}",
-				"company": cls.company,
-				"custom_sfa_is_vehicle_warehouse": 1 if vehicle else 0,
-			}
-		)
+		payload = {
+			"doctype": "Warehouse",
+			"warehouse_name": f"_Test SFA CVWH {label} {cls.suffix}",
+			"company": cls.company,
+		}
+		if vehicle:
+			payload["warehouse_type"] = "Vehicle"
+		doc = frappe.get_doc(payload)
 		doc.insert()
 		return doc.name
 
@@ -177,9 +177,17 @@ class SFACanvassTestCase(SFATestCase):
 					frappe.delete_doc("Payment Entry", name, ignore_permissions=True, force=True)
 				except Exception:
 					pass
+			invoice_names = frappe.get_all(
+				"Sales Team",
+				filters={
+					"parenttype": "Sales Invoice",
+					"sales_person": cls.sp_canvasser,
+				},
+				pluck="parent",
+			) or []
 			invoices = frappe.get_all(
 				"Sales Invoice",
-				filters={"custom_sfa_sales_person": cls.sp_canvasser},
+				filters={"name": ["in", invoice_names or [""]]},
 				fields=["name", "is_return"],
 				order_by="is_return desc",
 			) or []
@@ -469,7 +477,8 @@ class SFACanvassTestCase(SFATestCase):
 		entry = loaded["data"]["stock_entry"]
 		self.assertEqual(entry["docstatus"], 1)
 		self.assertEqual(entry["purpose"], "Material Transfer")
-		self.assertEqual(entry["custom_sfa_purpose"], "Load")
+		self.assertEqual(entry["stock_entry_type"], "SFA Canvass Load")
+		self.assertEqual(entry["canvass_purpose"], "Load")
 		self.assertEqual(entry["custom_sfa_canvass_session"], session)
 		self.assertEqual(entry["from_warehouse"], self.wh_main)
 		self.assertEqual(entry["to_warehouse"], self.wh_vehicle)
@@ -518,14 +527,13 @@ class SFACanvassTestCase(SFATestCase):
 		bad_entry = frappe.get_doc(
 			{
 				"doctype": "Stock Entry",
-				"stock_entry_type": "Material Transfer",
+				"stock_entry_type": "SFA Canvass Return",
 				"purpose": "Material Transfer",
 				"company": self.company,
 				"from_warehouse": self.wh_main,
 				"to_warehouse": self.wh_vehicle,
 				"custom_sfa_uuid": str(uuid.uuid4()),
 				"custom_sfa_canvass_session": session,
-				"custom_sfa_purpose": "Return",
 				"items": [
 					{
 						"item_code": self.item_code,
@@ -563,7 +571,8 @@ class SFACanvassTestCase(SFATestCase):
 		returned = canvass_api.stock_return(**return_payload)
 		self.assertEqual(returned["status"], "success")
 		return_entry = returned["data"]["stock_entry"]
-		self.assertEqual(return_entry["custom_sfa_purpose"], "Return")
+		self.assertEqual(return_entry["stock_entry_type"], "SFA Canvass Return")
+		self.assertEqual(return_entry["canvass_purpose"], "Return")
 		self.assertEqual(return_entry["from_warehouse"], self.wh_vehicle)
 		self.assertEqual(return_entry["to_warehouse"], self.wh_main)
 		self.assertEqual(returned["data"]["session"]["return_stock_entry"], return_entry["name"])
@@ -615,7 +624,7 @@ class SFACanvassTestCase(SFATestCase):
 		self.assertEqual(invoice["update_stock"], 1)
 		self.assertEqual(invoice["set_warehouse"], self.wh_vehicle)
 		self.assertEqual(invoice["custom_sfa_canvass_session"], session)
-		self.assertEqual(invoice["custom_sfa_sales_person"], self.sp_canvasser)
+		self.assertEqual(invoice["sales_person"], self.sp_canvasser)
 		self.assertAlmostEqual(invoice["grand_total"], 20000.0, places=2)
 		self.assertAlmostEqual(invoice["outstanding_amount"], 20000.0, places=2)
 		self.assertAlmostEqual(invoice["items"][0]["rate"], 10000.0, places=2)
@@ -679,7 +688,12 @@ class SFACanvassTestCase(SFATestCase):
 					"ignore_pricing_rule": 0,
 					"custom_sfa_uuid": str(uuid.uuid4()),
 					"custom_sfa_canvass_session": session,
-					"custom_sfa_sales_person": self.sp_canvasser,
+					"sales_team": [
+						{
+							"sales_person": self.sp_canvasser,
+							"allocated_percentage": 100,
+						}
+					],
 					"items": [
 						{
 							"item_code": self.item_code,
@@ -893,7 +907,7 @@ class SFACanvassTestCase(SFATestCase):
 		self.assertEqual(return_invoice["update_stock"], 1)
 		self.assertEqual(return_invoice["set_warehouse"], self.wh_vehicle)
 		self.assertEqual(return_invoice["custom_sfa_canvass_session"], session)
-		self.assertEqual(return_invoice["custom_sfa_sales_person"], self.sp_canvasser)
+		self.assertEqual(return_invoice["sales_person"], self.sp_canvasser)
 		self.assertAlmostEqual(return_invoice["items"][0]["qty"], -1.0, places=2)
 		self.assertAlmostEqual(return_invoice["items"][0]["rate"], 10000.0, places=2)
 		# Barang belum diterima gudang sampai supervisor setuju dan gudang menerima.

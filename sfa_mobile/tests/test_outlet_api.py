@@ -78,7 +78,6 @@ class TestOutletApi(SFATestCase):
 
 		customer = frappe.get_doc("Customer", customer_name)
 		self.assertEqual(customer.territory, self.territory_a)
-		self.assertEqual(customer.custom_sfa_sales_person, self.sp_sales1)
 		self.assertEqual(customer.custom_sfa_outlet_request, name)
 		self.assertEqual(customer.custom_sfa_geo_source, "NOO")
 		self.assertAlmostEqual(customer.custom_sfa_latitude, -5.1405, places=4)

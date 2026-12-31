@@ -10,6 +10,13 @@ from sfa_mobile.utils.catalog import (
 	get_stock_for_items,
 )
 from sfa_mobile.utils.context import get_user_context, require_roles
+from sfa_mobile.utils.native_fields import (
+	VEHICLE_WAREHOUSE_TYPE,
+	canvass_purpose_for_stock_entry,
+	is_vehicle_warehouse_name,
+	stock_entry_type_for_purpose,
+)
+from sfa_mobile.utils.sales_team import attach_sales_person, get_sales_person
 
 SESSION_FIELDS = [
 	"name",
@@ -58,7 +65,6 @@ INVOICE_BRIEF_FIELDS = [
 	"set_warehouse",
 	"custom_sfa_uuid",
 	"custom_sfa_canvass_session",
-	"custom_sfa_sales_person",
 	"custom_sfa_store_visit",
 	"workflow_state",
 	"creation",
@@ -92,7 +98,6 @@ INVOICE_ITEM_FIELDS = [
 STOCK_ENTRY_BRIEF_FIELDS = [
 	"name",
 	"custom_sfa_uuid",
-	"custom_sfa_purpose",
 	"custom_sfa_canvass_session",
 	"stock_entry_type",
 	"purpose",
@@ -163,7 +168,10 @@ def open_session_for_user(user=None):
 def session_stock_entries(session_name, purpose=None):
 	filters = {"custom_sfa_canvass_session": session_name, "docstatus": 1}
 	if purpose:
-		filters["custom_sfa_purpose"] = purpose
+		stock_entry_type = stock_entry_type_for_purpose(purpose)
+		if not stock_entry_type:
+			return []
+		filters["stock_entry_type"] = stock_entry_type
 	return frappe.get_all(
 		"Stock Entry",
 		filters=filters,
@@ -177,13 +185,14 @@ def session_invoice_rows(session_name, include_drafts=False):
 	filters = {"custom_sfa_canvass_session": session_name}
 	if not include_drafts:
 		filters["docstatus"] = 1
-	return frappe.get_all(
+	rows = frappe.get_all(
 		"Sales Invoice",
 		filters=filters,
 		fields=INVOICE_BRIEF_FIELDS,
 		order_by="creation asc",
 		limit=500,
 	)
+	return attach_sales_person("Sales Invoice", rows, customer_fallback=True)
 
 
 def session_invoice_names(session_name):
@@ -346,7 +355,7 @@ def validate_vehicle_warehouse(warehouse, ctx, company=None):
 			_("Gudang kendaraan berada di luar izin Anda atau tidak ditemukan."),
 			frappe.PermissionError,
 		)
-	if not cint(frappe.db.get_value("Warehouse", warehouse, "custom_sfa_is_vehicle_warehouse")):
+	if not is_vehicle_warehouse_name(warehouse):
 		frappe.throw(
 			_("Gudang {0} bukan gudang kendaraan SFA.").format(warehouse), frappe.ValidationError
 		)
@@ -360,7 +369,7 @@ def validate_allowed_warehouse(warehouse, ctx, company=None, allow_vehicle=False
 		frappe.throw(
 			_("Gudang {0} berada di luar izin Anda.").format(warehouse), frappe.PermissionError
 		)
-	is_vehicle = bool(cint(frappe.db.get_value("Warehouse", warehouse, "custom_sfa_is_vehicle_warehouse")))
+	is_vehicle = is_vehicle_warehouse_name(warehouse)
 	if is_vehicle and not allow_vehicle:
 		frappe.throw(
 			_("Gudang {0} adalah gudang kendaraan dan tidak dapat dipakai sebagai gudang tujuan muat.").format(
@@ -388,10 +397,10 @@ def session_data(doc, with_details=False):
 	totals = compute_session_totals(doc)
 	entries = session_stock_entries(doc.name)
 	load_entry = doc.load_stock_entry or next(
-		(row.name for row in entries if row.custom_sfa_purpose == "Load"), None
+		(row.name for row in entries if canvass_purpose_for_stock_entry(row) == "Load"), None
 	)
 	return_entry = doc.return_stock_entry or next(
-		(row.name for row in entries if row.custom_sfa_purpose == "Return"), None
+		(row.name for row in entries if canvass_purpose_for_stock_entry(row) == "Return"), None
 	)
 	sales_person_name = frappe.db.get_value("Sales Person", doc.sales_person, "sales_person_name")
 	employee_name = frappe.db.get_value("Employee", doc.employee, "employee_name")
@@ -447,6 +456,7 @@ def session_data(doc, with_details=False):
 			order_by="creation desc",
 			limit=100,
 		)
+		attach_sales_person("Sales Invoice", pending_returns, customer_fallback=True)
 		data["pending_returns"] = [
 			row for row in pending_returns if row.get("workflow_state") != "Ditolak"
 		]
@@ -456,6 +466,7 @@ def session_data(doc, with_details=False):
 
 def invoice_data(doc):
 	data = {field: doc.get(field) for field in INVOICE_BRIEF_FIELDS}
+	data["sales_person"] = get_sales_person(doc)
 	data["items"] = [
 		{field: row.get(field) for field in INVOICE_ITEM_FIELDS} for row in doc.get("items") or []
 	]
@@ -505,6 +516,7 @@ def _invoice_payments(invoice_name):
 
 def stock_entry_data(doc):
 	data = {field: doc.get(field) for field in STOCK_ENTRY_BRIEF_FIELDS}
+	data["canvass_purpose"] = canvass_purpose_for_stock_entry(doc)
 	data["items"] = [
 		{
 			"item_code": row.item_code,
@@ -575,7 +587,8 @@ def build_invoice_rows(parsed_items, customer_doc, customer, company, vehicle_wa
 		"warehouse_name": frappe.db.get_value("Warehouse", vehicle_warehouse, "warehouse_name")
 		or vehicle_warehouse,
 		"company": company,
-		"custom_sfa_is_vehicle_warehouse": 1,
+		"warehouse_type": VEHICLE_WAREHOUSE_TYPE,
+		"is_vehicle": True,
 	}
 	for idx, row in enumerate(parsed_items, start=1):
 		item_code = row["item_code"]
@@ -802,7 +815,7 @@ def validate_canvass_sales_invoice(doc, method=None):
 				_("Sales Invoice retur tidak sesuai dengan sesi atau customer faktur asal."),
 				frappe.ValidationError,
 			)
-	if doc.get("custom_sfa_sales_person") and doc.custom_sfa_sales_person != session.sales_person:
+	if get_sales_person(doc) and get_sales_person(doc) != session.sales_person:
 		frappe.throw(_("Sales Person tidak sesuai dengan sesi canvass."), frappe.ValidationError)
 
 
@@ -874,7 +887,7 @@ def validate_canvass_payment_entry(doc, method=None):
 				_("Payment Entry Pay canvass hanya boleh merujuk Sales Invoice retur sesi ini."),
 				frappe.ValidationError,
 			)
-	if doc.get("custom_sfa_sales_person") and doc.custom_sfa_sales_person != session.sales_person:
+	if get_sales_person(doc) and get_sales_person(doc) != session.sales_person:
 		frappe.throw(_("Sales Person tidak sesuai dengan sesi canvass."), frappe.ValidationError)
 
 
@@ -890,7 +903,7 @@ def validate_canvass_stock_entry(doc, method=None):
 	)
 	if not session:
 		frappe.throw(_("Canvass Session {0} tidak ditemukan.").format(session_name), frappe.DoesNotExistError)
-	purpose = doc.get("custom_sfa_purpose")
+	purpose = canvass_purpose_for_stock_entry(doc)
 	vehicle = session.vehicle_warehouse
 	if purpose == "Load":
 		if session.status != "Open":
@@ -921,6 +934,11 @@ def validate_canvass_stock_entry(doc, method=None):
 			if row.get("s_warehouse") != vehicle:
 				frappe.throw(_("Item retur stok harus dari gudang kendaraan."), frappe.ValidationError)
 	else:
-		frappe.throw(_("custom_sfa_purpose harus Load atau Return."), frappe.ValidationError)
+		frappe.throw(
+			_(
+				"Stock Entry Type harus SFA Canvass Load atau SFA Canvass Return untuk transaksi canvass."
+			),
+			frappe.ValidationError,
+		)
 	if doc.get("company") and session.company and doc.company != session.company:
 		frappe.throw(_("Company Stock Entry tidak sesuai sesi canvass."), frappe.ValidationError)

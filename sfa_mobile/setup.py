@@ -70,11 +70,16 @@ PERMISSION_CHANGES = [
 	("Employee Checkin", "Sales User", 1, {"read": 1, "create": 1, "write": 0, "delete": 0}),
 	("Employee Checkin", "Canvasser", 1, {"read": 1, "create": 1, "write": 0, "delete": 0}),
 	("Employee Checkin", "Sales Manager", 0, {"read": 1}),
+	("Expense Claim", "Sales Manager", 0, {"read": 1, "write": 1, "submit": 1}),
 ]
 
 
 def after_install():
 	ensure_settings()
+	from sfa_mobile.utils.native_fields import ensure_native_records
+
+	ensure_native_records()
+	_apply_stage6_setup()
 
 
 def after_sync():
@@ -94,6 +99,24 @@ def apply_setup():
 	ensure_credit_controller()
 	ensure_sales_invoice_workflow()
 	ensure_stock_reconciliation_workflow()
+	from sfa_mobile.utils.native_fields import ensure_native_records
+
+	ensure_native_records()
+	_apply_stage6_setup()
+
+
+def _apply_stage6_setup():
+	from sfa_mobile.utils.hrms import ensure_hrms_setup
+	from sfa_mobile.utils.monitoring_setup import (
+		ensure_insights_monitoring,
+		ensure_monitoring_assignment_rules,
+		ensure_monitoring_notifications,
+	)
+
+	ensure_monitoring_notifications()
+	ensure_monitoring_assignment_rules()
+	ensure_hrms_setup()
+	ensure_insights_monitoring()
 
 
 WORKFLOW_NAME = "SFA Sales Order Approval"

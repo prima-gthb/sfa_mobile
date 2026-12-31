@@ -344,7 +344,9 @@ class SFAFieldAuditTestCase(SFATestCase):
 				"customer_type": "Company",
 				"customer_group": self.customer_group,
 				"territory": self.territory_a,
-				"custom_sfa_sales_person": self.sp_sales1,
+				"sales_team": [
+					{"sales_person": self.sp_sales1, "allocated_percentage": 100}
+				],
 			}
 		).insert()
 

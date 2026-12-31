@@ -12,6 +12,7 @@ from sfa_mobile.utils.context import (
 from sfa_mobile.utils.dates import parse_client_datetime
 from sfa_mobile.utils.geo import validate_coordinates
 from sfa_mobile.utils.response import exists, success
+from sfa_mobile.utils.sales_team import get_sales_person_for_name
 
 FIELD_ROLES = ("Sales User", "Canvasser")
 LIST_ROLES = ("Sales User", "Canvasser", "Sales Manager")
@@ -229,15 +230,13 @@ def checkout(
 		order_meta = frappe.db.get_value(
 			"Sales Order",
 			linked_order,
-			["custom_sfa_sales_person", "customer", "custom_sfa_store_visit", "docstatus"],
+			["customer", "custom_sfa_store_visit", "docstatus"],
 			as_dict=True,
 		)
 		if cint(order_meta.docstatus) == 2:
 			frappe.throw("Sales Order sudah dibatalkan.", frappe.ValidationError)
-		if (
-			order_meta.custom_sfa_sales_person
-			and order_meta.custom_sfa_sales_person != ctx["sales_person"]
-		):
+		order_sales_person = get_sales_person_for_name("Sales Order", linked_order)
+		if order_sales_person and order_sales_person != ctx["sales_person"]:
 			frappe.throw("Sales Order ini milik sales lain.", frappe.PermissionError)
 		if order_meta.customer != doc.customer:
 			frappe.throw(
