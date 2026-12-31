@@ -4,7 +4,16 @@ from frappe.model.document import Document
 from frappe.utils import cint, flt, get_datetime, now_datetime
 
 from sfa_mobile.utils.context import get_user_context
-from sfa_mobile.utils.geo import haversine_meters
+from sfa_mobile.utils.field_guard import (
+	get_settings,
+	normalize_file_url,
+	summarize_review_reasons,
+	time_flags,
+	validate_gps_accuracy,
+	validate_mock_location,
+	validate_photo,
+)
+from sfa_mobile.utils.geo import has_coordinates, haversine_meters, validate_coordinates
 
 IMMUTABLE_FIELDS = (
 	"uuid",
@@ -19,6 +28,9 @@ IMMUTABLE_FIELDS = (
 	"route_plan_stop",
 	"checkin_time",
 	"checkin_device_time",
+	"checkin_time_skew_seconds",
+	"checkin_time_skew_flagged",
+	"checkin_late_sync",
 	"checkin_latitude",
 	"checkin_longitude",
 	"checkin_accuracy",
@@ -38,14 +50,19 @@ class StoreVisit(Document):
 		return getattr(frappe.flags, "sfa_store_visit_action", None)
 
 	def before_insert(self):
+		settings = get_settings()
 		action = self._server_action()
 		if action == "fixture":
+			if not self.checkin_time:
+				self.checkin_time = now_datetime()
+			self._check_mock(settings)
+			self._compute_checkin_geo(settings)
+			self._update_review_flags(settings)
 			return
 		if action != "checkin":
 			frappe.throw(
 				_("Store Visit hanya dapat dibuat melalui server."), frappe.PermissionError
 			)
-		settings = frappe.get_cached_doc("SFA Settings")
 		if self.status and self.status != "Checked In":
 			frappe.throw(
 				_("Store Visit baru tidak boleh berstatus {0}.").format(self.status),
@@ -60,9 +77,13 @@ class StoreVisit(Document):
 		else:
 			self.user = self.user or frappe.session.user
 		self.status = "Checked In"
-		self.checkin_time = now_datetime()
+		server_time = now_datetime()
+		self.checkin_time = server_time
 		self.checkout_time = None
 		self.checkout_device_time = None
+		self.checkout_time_skew_seconds = None
+		self.checkout_time_skew_flagged = 0
+		self.checkout_late_sync = 0
 		self.checkout_latitude = None
 		self.checkout_longitude = None
 		self.checkout_accuracy = None
@@ -75,18 +96,36 @@ class StoreVisit(Document):
 		self.no_order_notes = None
 		self.sales_order = None
 		self.sales_invoice = None
+		self._apply_checkin_guards(settings, server_time)
 		self._check_mock(settings)
 		self._compute_checkin_geo(settings)
-		if settings.require_photo and not self.checkin_photo:
-			frappe.throw(_("Foto check-in wajib diisi."), frappe.ValidationError)
+		self._update_review_flags(settings)
+
+	def _apply_checkin_guards(self, settings, server_time):
+		self.checkin_latitude, self.checkin_longitude = validate_coordinates(
+			self.checkin_latitude, self.checkin_longitude
+		)
+		validate_gps_accuracy(self.checkin_accuracy, settings, "Check-in")
+		validate_mock_location(self.checkin_is_mock, settings, "Check-in")
+		self.checkin_photo = validate_photo(
+			self.checkin_photo,
+			label="Foto check-in",
+			required=bool(cint(settings.require_photo)),
+		)
+		flags = time_flags(self.checkin_device_time, server_time, settings)
+		self.checkin_device_time = flags["device_time"]
+		self.checkin_time_skew_seconds = flags["skew_seconds"]
+		self.checkin_time_skew_flagged = flags["time_skew_flagged"]
+		self.checkin_late_sync = flags["late_sync"]
 
 	def validate(self):
-		settings = frappe.get_cached_doc("SFA Settings")
+		settings = get_settings()
 		action = self._server_action()
 		before = self._doc_before_save
 		if action == "fixture":
 			self._check_mock(settings)
 			self._compute_checkin_geo(settings)
+			self._update_review_flags(settings)
 			return
 		if action is None:
 			frappe.throw(
@@ -102,10 +141,10 @@ class StoreVisit(Document):
 					_("Store Visit baru tidak boleh berstatus {0}.").format(self.status),
 					frappe.ValidationError,
 				)
+			self._apply_checkin_guards(settings, self.checkin_time or now_datetime())
 			self._check_mock(settings)
 			self._compute_checkin_geo(settings)
-			if settings.require_photo and not self.checkin_photo:
-				frappe.throw(_("Foto check-in wajib diisi."), frappe.ValidationError)
+			self._update_review_flags(settings)
 			return
 		if action != "checkout":
 			frappe.throw(
@@ -123,17 +162,75 @@ class StoreVisit(Document):
 					_("Field {0} tidak dapat diubah setelah kunjungan dibuat.").format(field),
 					frappe.ValidationError,
 				)
-		self.checkout_time = now_datetime()
+		server_time = now_datetime()
+		self.checkout_time = server_time
 		self._check_mock(settings)
 		if self.checkout_latitude is None or self.checkout_longitude is None:
 			frappe.throw(_("Koordinat check-out wajib diisi."), frappe.ValidationError)
-		if settings.require_photo and not self.checkout_photo:
-			frappe.throw(_("Foto check-out wajib diisi."), frappe.ValidationError)
+		self.checkout_latitude, self.checkout_longitude = validate_coordinates(
+			self.checkout_latitude, self.checkout_longitude
+		)
+		validate_gps_accuracy(self.checkout_accuracy, settings, "Check-out")
+		self.checkout_photo = validate_photo(
+			self.checkout_photo,
+			label="Foto check-out",
+			required=bool(cint(settings.require_photo)),
+			ignore_doctype="Store Visit",
+			ignore_name=self.name,
+		)
+		if (
+			self.checkout_photo
+			and self.checkin_photo
+			and normalize_file_url(self.checkout_photo)
+			== normalize_file_url(self.checkin_photo)
+		):
+			frappe.throw(
+				_("Foto check-out harus berbeda dengan foto check-in."), frappe.ValidationError
+			)
+		flags = time_flags(self.checkout_device_time, server_time, settings)
+		self.checkout_device_time = flags["device_time"]
+		self.checkout_time_skew_seconds = flags["skew_seconds"]
+		self.checkout_time_skew_flagged = flags["time_skew_flagged"]
+		self.checkout_late_sync = flags["late_sync"]
 		self._compute_checkout_geo()
+		self._update_review_flags(settings)
 		start = get_datetime(self.checkin_time)
 		end = get_datetime(self.checkout_time)
 		self.duration_minutes = max(0, int((end - start).total_seconds() // 60))
 		self._validate_outcome(settings)
+
+	def _update_review_flags(self, settings):
+		reasons = []
+		if cint(self.checkin_is_mock) or cint(self.checkout_is_mock):
+			reasons.append("mock_location")
+		if self.geo_status == "Outside Radius":
+			reasons.append("outside_radius")
+		elif self.geo_status == "Unknown":
+			reasons.append("no_coordinates")
+		if self.checkout_distance_m is not None and flt(self.checkout_distance_m) > flt(
+			settings.max_checkin_distance_meters
+		):
+			reasons.append("checkout_outside_radius")
+		gps_status = (self.gps_status or "").strip()
+		if gps_status and gps_status.lower() not in ("on", "ok"):
+			reasons.append("gps_off")
+		if not self.checkin_device_time:
+			reasons.append("checkin_device_time_missing")
+		else:
+			if cint(self.checkin_time_skew_flagged):
+				reasons.append("checkin_time_skew")
+			if cint(self.checkin_late_sync):
+				reasons.append("checkin_late_sync")
+		if self.checkout_time or self.status == "Completed":
+			if not self.checkout_device_time:
+				reasons.append("checkout_device_time_missing")
+			else:
+				if cint(self.checkout_time_skew_flagged):
+					reasons.append("checkout_time_skew")
+				if cint(self.checkout_late_sync):
+					reasons.append("checkout_late_sync")
+		self.review_reasons = summarize_review_reasons(reasons)
+		self.review_required = 1 if reasons else 0
 
 	def _validate_outcome(self, settings):
 		if cint(self.has_order):
@@ -182,8 +279,8 @@ class StoreVisit(Document):
 				frappe.throw(_("Sales Invoice milik Sales Person lain."), frappe.ValidationError)
 
 	def _check_mock(self, settings):
-		if (self.checkin_is_mock or self.checkout_is_mock) and settings.mock_location_action == "Block":
-			frappe.throw(_("Mock location terdeteksi. Proses ditolak."), frappe.ValidationError)
+		if cint(self.checkin_is_mock) or cint(self.checkout_is_mock):
+			validate_mock_location(1, settings, "Proses")
 
 	def _customer_coords(self):
 		row = frappe.db.get_value(
@@ -192,11 +289,17 @@ class StoreVisit(Document):
 			["custom_sfa_latitude", "custom_sfa_longitude"],
 			as_dict=True,
 		)
-		if not row or row.custom_sfa_latitude is None or row.custom_sfa_longitude is None:
+		if not row or not has_coordinates(
+			row.custom_sfa_latitude, row.custom_sfa_longitude
+		):
 			return None
 		return row.custom_sfa_latitude, row.custom_sfa_longitude
 
 	def _compute_checkin_geo(self, settings):
+		if self.checkin_latitude is None or self.checkin_longitude is None:
+			self.checkin_distance_m = None
+			self.geo_status = "Unknown"
+			return
 		coords = self._customer_coords()
 		dist = None
 		if coords:
@@ -216,6 +319,9 @@ class StoreVisit(Document):
 				)
 
 	def _compute_checkout_geo(self):
+		if self.checkout_latitude is None or self.checkout_longitude is None:
+			self.checkout_distance_m = None
+			return
 		coords = self._customer_coords()
 		dist = None
 		if coords:

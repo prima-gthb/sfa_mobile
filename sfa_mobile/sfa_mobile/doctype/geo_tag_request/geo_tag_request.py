@@ -1,15 +1,38 @@
 import frappe
 from frappe import _
 from frappe.model.document import Document
+from frappe.utils import cint, now_datetime
 
-from sfa_mobile.utils.geo import haversine_meters, validate_coordinates
+from sfa_mobile.utils.field_guard import (
+	get_settings,
+	summarize_review_reasons,
+	time_flags,
+	validate_gps_accuracy,
+	validate_mock_location,
+	validate_photo,
+)
+from sfa_mobile.utils.geo import has_coordinates, haversine_meters, validate_coordinates
 
 MANAGER_ROLES = {"Sales Manager", "System Manager"}
-IMMUTABLE_FIELDS = ("uuid", "customer", "sales_person", "requested_by")
+IMMUTABLE_FIELDS = (
+	"uuid",
+	"customer",
+	"sales_person",
+	"requested_by",
+	"device_time",
+	"server_time",
+	"device_time_skew_seconds",
+	"time_skew_flagged",
+	"late_sync",
+	"is_mock_location",
+	"review_required",
+	"review_reasons",
+)
 
 
 class GeoTagRequest(Document):
 	def before_insert(self):
+		settings = get_settings()
 		user = frappe.session.user
 		if not self.requested_by:
 			self.requested_by = user
@@ -19,6 +42,34 @@ class GeoTagRequest(Document):
 		validate_coordinates(self.latitude, self.longitude)
 		if not (set(frappe.get_roles(user)) & MANAGER_ROLES) and self.requested_by != user:
 			frappe.throw(_("requested_by harus akun Anda sendiri."), frappe.PermissionError)
+
+		validate_gps_accuracy(self.accuracy, settings, "pengajuan geo-tag")
+		validate_mock_location(self.is_mock_location, settings, "Pengajuan geo-tag")
+		self.photo = validate_photo(
+			self.photo,
+			user=user,
+			label="Foto geo-tag",
+			required=False,
+		)
+
+		server_time = now_datetime()
+		self.server_time = server_time
+		flags = time_flags(self.device_time, server_time, settings)
+		self.device_time = flags["device_time"]
+		self.device_time_skew_seconds = flags["skew_seconds"]
+		self.time_skew_flagged = flags["time_skew_flagged"]
+		self.late_sync = flags["late_sync"]
+		reasons = []
+		if flags["device_time_missing"]:
+			reasons.append("device_time_missing")
+		if flags["time_skew_flagged"]:
+			reasons.append("time_skew")
+		if flags["late_sync"]:
+			reasons.append("late_sync")
+		if cint(self.is_mock_location):
+			reasons.append("mock_location")
+		self.review_reasons = summarize_review_reasons(reasons)
+		self.review_required = 1 if reasons else 0
 		self._compute_distance()
 
 	def validate(self):
@@ -42,6 +93,16 @@ class GeoTagRequest(Document):
 				)
 			if self.status not in ("Approved", "Rejected"):
 				frappe.throw(_("Status review tidak valid."), frappe.ValidationError)
+			if self.requested_by == frappe.session.user or self.reviewed_by == self.requested_by:
+				frappe.throw(
+					_("Pengaju tidak dapat menyetujui atau menolak usulannya sendiri."),
+					frappe.PermissionError,
+				)
+			if self.reviewed_by and self.reviewed_by != frappe.session.user:
+				frappe.throw(_("reviewed_by harus akun Anda sendiri."), frappe.PermissionError)
+			self.reviewed_by = frappe.session.user
+			if not self.reviewed_at:
+				self.reviewed_at = now_datetime()
 		elif not is_manager and self.get("review_notes") != before.get("review_notes"):
 			frappe.throw(_("Hanya Sales Manager yang dapat mengisi data review."), frappe.PermissionError)
 
@@ -52,7 +113,9 @@ class GeoTagRequest(Document):
 			["custom_sfa_latitude", "custom_sfa_longitude"],
 			as_dict=True,
 		)
-		if existing and existing.custom_sfa_latitude is not None and existing.custom_sfa_longitude is not None:
+		if existing and has_coordinates(
+			existing.custom_sfa_latitude, existing.custom_sfa_longitude
+		):
 			dist = haversine_meters(
 				self.latitude, self.longitude, existing.custom_sfa_latitude, existing.custom_sfa_longitude
 			)

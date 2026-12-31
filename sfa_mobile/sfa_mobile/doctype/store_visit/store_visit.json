@@ -27,6 +27,9 @@
   "section_checkin",
   "checkin_time",
   "checkin_device_time",
+  "checkin_time_skew_seconds",
+  "checkin_time_skew_flagged",
+  "checkin_late_sync",
   "column_break_checkin",
   "checkin_latitude",
   "checkin_longitude",
@@ -39,6 +42,9 @@
   "section_checkout",
   "checkout_time",
   "checkout_device_time",
+  "checkout_time_skew_seconds",
+  "checkout_time_skew_flagged",
+  "checkout_late_sync",
   "column_break_checkout",
   "checkout_latitude",
   "checkout_longitude",
@@ -47,6 +53,9 @@
   "checkout_photo",
   "checkout_is_mock",
   "duration_minutes",
+  "section_review",
+  "review_required",
+  "review_reasons",
   "section_outcome",
   "has_order",
   "no_order_reason",
@@ -194,6 +203,24 @@
    "label": "Check-in Device Time"
   },
   {
+   "fieldname": "checkin_time_skew_seconds",
+   "fieldtype": "Int",
+   "label": "Check-in Time Skew (s)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "checkin_time_skew_flagged",
+   "fieldtype": "Check",
+   "label": "Check-in Time Skew Flagged",
+   "read_only": 1
+  },
+  {
+   "fieldname": "checkin_late_sync",
+   "fieldtype": "Check",
+   "label": "Check-in Late Sync",
+   "read_only": 1
+  },
+  {
    "fieldname": "column_break_checkin",
    "fieldtype": "Column Break",
    "label": "Column Break Checkin"
@@ -260,6 +287,24 @@
    "label": "Check-out Device Time"
   },
   {
+   "fieldname": "checkout_time_skew_seconds",
+   "fieldtype": "Int",
+   "label": "Check-out Time Skew (s)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "checkout_time_skew_flagged",
+   "fieldtype": "Check",
+   "label": "Check-out Time Skew Flagged",
+   "read_only": 1
+  },
+  {
+   "fieldname": "checkout_late_sync",
+   "fieldtype": "Check",
+   "label": "Check-out Late Sync",
+   "read_only": 1
+  },
+  {
    "fieldname": "column_break_checkout",
    "fieldtype": "Column Break",
    "label": "Column Break Checkout"
@@ -299,6 +344,24 @@
    "fieldname": "duration_minutes",
    "fieldtype": "Int",
    "label": "Duration (minutes)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "section_review",
+   "fieldtype": "Section Break",
+   "label": "Review"
+  },
+  {
+   "fieldname": "review_required",
+   "fieldtype": "Check",
+   "label": "Perlu Review",
+   "read_only": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "review_reasons",
+   "fieldtype": "Small Text",
+   "label": "Alasan Review",
    "read_only": 1
   },
   {

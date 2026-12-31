@@ -23,6 +23,18 @@
   "section_media",
   "photo",
   "notes",
+  "section_device_trace",
+  "device_id",
+  "app_version",
+  "column_break_trace",
+  "device_time",
+  "server_time",
+  "device_time_skew_seconds",
+  "time_skew_flagged",
+  "late_sync",
+  "is_mock_location",
+  "review_required",
+  "review_reasons",
   "section_review",
   "reviewed_by",
   "reviewed_at",
@@ -137,6 +149,80 @@
    "fieldname": "notes",
    "fieldtype": "Small Text",
    "label": "Notes"
+  },
+  {
+   "fieldname": "section_device_trace",
+   "fieldtype": "Section Break",
+   "label": "Jejak Perangkat"
+  },
+  {
+   "fieldname": "device_id",
+   "fieldtype": "Data",
+   "label": "Device ID",
+   "read_only": 1
+  },
+  {
+   "fieldname": "app_version",
+   "fieldtype": "Data",
+   "label": "App Version",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_trace",
+   "fieldtype": "Column Break",
+   "label": "Column Break Trace"
+  },
+  {
+   "fieldname": "device_time",
+   "fieldtype": "Datetime",
+   "label": "Device Time",
+   "read_only": 1
+  },
+  {
+   "fieldname": "server_time",
+   "fieldtype": "Datetime",
+   "label": "Server Time",
+   "read_only": 1
+  },
+  {
+   "fieldname": "device_time_skew_seconds",
+   "fieldtype": "Int",
+   "label": "Device Time Skew (s)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "time_skew_flagged",
+   "fieldtype": "Check",
+   "label": "Time Skew Flagged",
+   "read_only": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "late_sync",
+   "fieldtype": "Check",
+   "label": "Late Sync",
+   "read_only": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "is_mock_location",
+   "fieldtype": "Check",
+   "label": "Mock Location",
+   "read_only": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "review_required",
+   "fieldtype": "Check",
+   "label": "Perlu Review",
+   "read_only": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "review_reasons",
+   "fieldtype": "Small Text",
+   "label": "Alasan Review",
+   "read_only": 1
   },
   {
    "fieldname": "section_review",

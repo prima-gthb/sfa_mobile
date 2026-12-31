@@ -21,6 +21,17 @@ def haversine_km(lat1, lng1, lat2, lng2):
 	return None if meters is None else meters / 1000.0
 
 
+def has_coordinates(latitude, longitude):
+	if latitude is None or longitude is None:
+		return False
+	try:
+		lat = float(latitude)
+		lng = float(longitude)
+	except (TypeError, ValueError):
+		return False
+	return not (lat == 0 and lng == 0)
+
+
 def validate_coordinates(latitude, longitude):
 	try:
 		lat = float(latitude)

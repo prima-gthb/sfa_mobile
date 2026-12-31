@@ -1,0 +1,27 @@
+{
+ "add_total_row": 0,
+ "columns": [],
+ "creation": "2026-12-31 15:00:00.000000",
+ "description": "Daftar kunjungan lapangan yang perlu direview: luar radius, tanpa koordinat, mock location, selisih waktu perangkat, atau sinkron terlambat.",
+ "disabled": 0,
+ "docstatus": 0,
+ "doctype": "Report",
+ "filters": [],
+ "idx": 0,
+ "is_standard": "Yes",
+ "letter_head": null,
+ "modified": "2026-12-31 15:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "SFA Mobile",
+ "name": "SFA Visit Review",
+ "owner": "Administrator",
+ "prepared_report": 0,
+ "ref_doctype": "Store Visit",
+ "report_name": "SFA Visit Review",
+ "report_type": "Script Report",
+ "roles": [
+  {"role": "Sales Manager"},
+  {"role": "System Manager"}
+ ],
+ "timeout": 0
+}

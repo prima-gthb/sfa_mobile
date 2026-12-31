@@ -9,7 +9,7 @@ from sfa_mobile.utils.context import (
 	require_roles,
 	require_user_permissions,
 )
-from sfa_mobile.utils.geo import haversine_km, haversine_meters, validate_coordinates
+from sfa_mobile.utils.geo import has_coordinates, haversine_km, haversine_meters, validate_coordinates
 from sfa_mobile.utils.response import exists, success
 
 FIELD_ROLES = ("Sales User", "Canvasser")
@@ -63,6 +63,16 @@ REQUEST_FIELDS = [
 	"photo",
 	"photo_inside",
 	"notes",
+	"device_id",
+	"app_version",
+	"device_time",
+	"server_time",
+	"device_time_skew_seconds",
+	"time_skew_flagged",
+	"late_sync",
+	"is_mock_location",
+	"review_required",
+	"review_reasons",
 	"sales_person",
 	"requested_by",
 	"reviewed_by",
@@ -127,6 +137,16 @@ GEO_TAG_FIELDS = [
 	"distance_from_existing_m",
 	"photo",
 	"notes",
+	"device_id",
+	"app_version",
+	"device_time",
+	"server_time",
+	"device_time_skew_seconds",
+	"time_skew_flagged",
+	"late_sync",
+	"is_mock_location",
+	"review_required",
+	"review_reasons",
 	"reviewed_by",
 	"reviewed_at",
 	"review_notes",
@@ -327,7 +347,7 @@ def nearby(latitude, longitude, radius_km=10, limit=20):
 	)
 	result = []
 	for row in rows:
-		if row.custom_sfa_latitude is None or row.custom_sfa_longitude is None:
+		if not has_coordinates(row.custom_sfa_latitude, row.custom_sfa_longitude):
 			continue
 		distance = haversine_km(lat, lng, row.custom_sfa_latitude, row.custom_sfa_longitude)
 		if distance is not None and distance <= radius:
@@ -365,6 +385,10 @@ def create_request(
 	photo=None,
 	photo_inside=None,
 	notes=None,
+	device_time=None,
+	is_mock_location=0,
+	device_id=None,
+	app_version=None,
 ):
 	require_roles(FIELD_ROLES)
 	ctx = get_user_context(require_employee=True, require_sales_person=True)
@@ -418,6 +442,10 @@ def create_request(
 			"photo": photo,
 			"photo_inside": photo_inside,
 			"notes": notes,
+			"device_id": device_id,
+			"app_version": app_version,
+			"device_time": device_time,
+			"is_mock_location": 1 if as_bool(is_mock_location) else 0,
 			"sales_person": ctx["sales_person"],
 			"requested_by": frappe.session.user,
 		}
@@ -533,6 +561,11 @@ def review_request(name, action, review_notes=None):
 	assert_sales_person_allowed(req.sales_person)
 	if req.status != "Pending":
 		frappe.throw("Permintaan sudah direview.", frappe.ValidationError)
+	if req.requested_by == frappe.session.user:
+		frappe.throw(
+			"Pengaju tidak dapat menyetujui atau menolak permintaannya sendiri.",
+			frappe.PermissionError,
+		)
 
 	req.review_notes = review_notes
 	req.reviewed_by = frappe.session.user
@@ -543,6 +576,11 @@ def review_request(name, action, review_notes=None):
 		req.save()
 		return success({"request": _doc_data(req, REQUEST_FIELDS)})
 
+	from sfa_mobile.utils.field_guard import ensure_no_outlet_duplicate
+
+	ensure_no_outlet_duplicate(
+		req.prospect_name, req.phone, req.latitude, req.longitude, exclude_request=req.name
+	)
 	customer, address, contact = _create_customer_from_request(req)
 	req.status = "Approved"
 	req.customer = customer.name
@@ -572,6 +610,10 @@ def create_geo_tag(
 	accuracy=None,
 	photo=None,
 	notes=None,
+	device_time=None,
+	is_mock_location=0,
+	device_id=None,
+	app_version=None,
 ):
 	require_roles(FIELD_ROLES)
 	ctx = get_user_context(require_employee=True, require_sales_person=True)
@@ -603,6 +645,10 @@ def create_geo_tag(
 			"accuracy": accuracy,
 			"photo": photo,
 			"notes": notes,
+			"device_id": device_id,
+			"app_version": app_version,
+			"device_time": device_time,
+			"is_mock_location": 1 if as_bool(is_mock_location) else 0,
 		}
 	)
 	doc.insert()
@@ -654,6 +700,11 @@ def review_geo_tag(name, action, review_notes=None):
 	assert_sales_person_allowed(req.sales_person)
 	if req.status != "Pending":
 		frappe.throw("Usulan sudah direview.", frappe.ValidationError)
+	if req.requested_by == frappe.session.user:
+		frappe.throw(
+			"Pengaju tidak dapat menyetujui atau menolak usulannya sendiri.",
+			frappe.PermissionError,
+		)
 
 	req.review_notes = review_notes
 	req.reviewed_by = frappe.session.user

@@ -2,7 +2,15 @@ import uuid
 from zoneinfo import ZoneInfo
 
 import frappe
-from frappe.utils import add_days, flt, get_datetime, get_system_timezone, getdate, nowdate
+from frappe.utils import (
+	add_days,
+	flt,
+	get_datetime,
+	get_system_timezone,
+	getdate,
+	now_datetime,
+	nowdate,
+)
 
 from sfa_mobile.api.v1 import order as order_api
 from sfa_mobile.api.v1 import outlet as outlet_api
@@ -476,7 +484,9 @@ class TestOrderApi(SFAStage3TestCase):
 			customer=self.customer_a1,
 			latitude=-5.14005,
 			longitude=119.43005,
-			photo="/private/files/selfie.jpg",
+			accuracy=5,
+			checkin_device_time=now_datetime(),
+			photo=self.make_photo(self.user_sales1, "selfie"),
 		)["data"]
 		created = order_api.create_draft(
 			uuid=str(uuid.uuid4()),
@@ -780,7 +790,9 @@ class TestOrderApi(SFAStage3TestCase):
 			customer=self.customer_a1,
 			latitude=-5.14005,
 			longitude=119.43005,
-			photo="/private/files/selfie.jpg",
+			accuracy=5,
+			checkin_device_time=now_datetime(),
+			photo=self.make_photo(self.user_sales1, "selfie"),
 		)["data"]
 		order = order_api.create_draft(
 			**self._draft_payload(store_visit=visit["name"])
@@ -789,7 +801,9 @@ class TestOrderApi(SFAStage3TestCase):
 			name=visit["name"],
 			latitude=-5.14005,
 			longitude=119.43005,
-			photo="/private/files/checkout.jpg",
+			accuracy=5,
+			checkout_device_time=now_datetime(),
+			photo=self.make_photo(self.user_sales1, "checkout"),
 			has_order=0,
 		)["data"]
 		self.assertEqual(checked_out["sales_order"], order["name"])
@@ -962,6 +976,8 @@ class TestSyncPushPull(SFAStage3TestCase):
 	def test_push_visit_checkin_with_photo(self):
 		frappe.set_user(self.user_sales1)
 		visit_uuid = str(uuid.uuid4())
+		selfie_photo = self.make_photo(self.user_sales1, "offline-selfie")
+		out_photo = self.make_photo(self.user_sales1, "offline-out")
 		op = {
 			"op_uuid": visit_uuid,
 			"type": "visit_checkin",
@@ -972,7 +988,8 @@ class TestSyncPushPull(SFAStage3TestCase):
 				"latitude": -5.14005,
 				"longitude": 119.43005,
 				"accuracy": 6,
-				"photo": "/private/files/offline-selfie.jpg",
+				"checkin_device_time": str(now_datetime()),
+				"photo": selfie_photo,
 				"device_id": "dev-offline",
 				"app_version": "1.0.0",
 			},
@@ -981,7 +998,7 @@ class TestSyncPushPull(SFAStage3TestCase):
 		self.assertEqual(res["results"][0]["status"], "success")
 		visit_name = res["results"][0]["data"]["name"]
 		self.assertEqual(res["results"][0]["data"]["status"], "Checked In")
-		self.assertEqual(res["results"][0]["data"]["checkin_photo"], "/private/files/offline-selfie.jpg")
+		self.assertEqual(res["results"][0]["data"]["checkin_photo"], selfie_photo)
 		replay = sync_api.push(operations=[op])["data"]
 		self.assertEqual(replay["results"][0]["status"], "exists")
 		self.assertEqual(replay["results"][0]["data"]["name"], visit_name)
@@ -994,7 +1011,8 @@ class TestSyncPushPull(SFAStage3TestCase):
 				"latitude": -5.14005,
 				"longitude": 119.43005,
 				"accuracy": 6,
-				"photo": "/private/files/offline-out.jpg",
+				"checkout_device_time": str(now_datetime()),
+				"photo": out_photo,
 				"has_order": 0,
 				"no_order_reason": "Toko Tutup",
 			},

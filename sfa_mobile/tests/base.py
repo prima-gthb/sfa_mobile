@@ -1,6 +1,8 @@
 import uuid
+from io import BytesIO
 
 import frappe
+from PIL import Image
 from frappe.tests import IntegrationTestCase
 
 
@@ -12,6 +14,26 @@ def sync_owner_fields(user=None):
 
 
 class SFATestCase(IntegrationTestCase):
+	@classmethod
+	def make_photo(cls, user, label="photo", is_private=1, attach_to=None):
+		from frappe.utils.file_manager import save_file
+
+		previous = frappe.session.user
+		frappe.set_user(user)
+		try:
+			name = f"sfa-{label}-{uuid.uuid4().hex[:10]}.jpg"
+			payload = uuid.uuid4().bytes
+			image = Image.frombytes("RGB", (8, 8), (payload * 12)[: 8 * 8 * 3])
+			buffer = BytesIO()
+			image.save(buffer, format="JPEG")
+			dt, dn = attach_to if attach_to else (None, None)
+			file_doc = save_file(
+				name, buffer.getvalue(), dt, dn, is_private=is_private
+			)
+			return file_doc.file_url
+		finally:
+			frappe.set_user(previous)
+
 	@classmethod
 	def setUpClass(cls):
 		super().setUpClass()

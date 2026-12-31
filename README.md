@@ -577,3 +577,103 @@ Rollback:
   bila endpoint lama berbeda; rollback Flutter harus disertai penghapusan data aplikasi karena
   database lokal terenkripsi SQLCipher dengan kunci di secure storage (bila perlu downgrade, backup
   antrean melalui fitur sinkron sebelum rollback).
+
+## Pengerasan anti-fraud — Tahap 3 (selesai): toko dan kunjungan
+
+Prinsip tetap: approval/review hanya di Desk Frappe, kontrol ditegakkan di server (termasuk REST/Document API),
+dan antrean offline di perangkat tidak dihapus. Tidak ada DocType baru pada tahap ini; audit trail
+memakai field pada DocType SFA yang sudah ada dan satu Script Report baru.
+
+Konfigurasi baru `SFA Settings` (default via `setup.py` dan DocType JSON):
+- `outlet_duplicate_radius_meters` (default `50`) — radius koordinat deteksi duplikat pengajuan outlet.
+- `outlet_name_similarity_percent` (default `85`) — batas kemiripan nama (SequenceMatcher, dinormalisasi).
+- `device_time_skew_minutes` (default `10`) — batas selisih waktu perangkat vs server untuk flag review.
+- `late_sync_minutes` (default `30`) — batas keterlambatan sinkron (`waktu server - waktu perangkat`).
+
+Field baru pada DocType SFA (tidak ada padanan native ERPNext/HRMS untuk jejak perangkat dan review lapangan):
+- `Outlet Request` dan `Geo Tag Request`: `device_id`, `app_version`, `device_time`, `server_time`,
+  `device_time_skew_seconds`, `time_skew_flagged`, `late_sync`, `is_mock_location`, `review_required`,
+  `review_reasons` (semua read-only; diisi server).
+- `Store Visit`: `checkin_time_skew_seconds`, `checkin_time_skew_flagged`, `checkin_late_sync`,
+  `checkout_time_skew_seconds`, `checkout_time_skew_flagged`, `checkout_late_sync`, `review_required`,
+  `review_reasons` (semua read-only; diisi server).
+
+Helper baru `sfa_mobile/utils/field_guard.py`:
+- **Duplikat outlet** (`ensure_no_outlet_duplicate`): memeriksa `Customer` (nama, `mobile_no`, koordinat) dan
+  `Outlet Request` berstatus `Pending` (nama, phone, koordinat); nomor HP dinormalisasi (`+62`/`62` → `0`),
+  nama dinormalisasi lowercase alfanumerik + kemiripan/contain, koordinat dengan haversine radius. Dipanggil saat
+  `create_request` dan dicek ulang saat `review_request` menyetujui (bukan untuk replay UUID yang mengembalikan
+  `exists`).
+- **Foto privat baru milik user** (`validate_photo`): foto harus `/private/files/`, ada sebagai dokumen `File`,
+  `is_private = 1`, `owner = frappe.session.user`, belum dilampirkan ke dokumen lain, dan `file_url` belum dipakai
+  di `Outlet Request.photo/photo_inside`, `Geo Tag Request.photo`, `Store Visit.checkin_photo/checkout_photo`,
+  maupun `Customer.image/custom_sfa_photo_inside`. Foto `Outlet Request` wajib (tidak bergantung `require_photo`);
+  `photo_inside` tidak boleh sama dengan `photo`; foto check-out tidak boleh sama dengan foto check-in.
+- **Akurasi GPS minimum** (`validate_gps_accuracy`): `min_gps_accuracy_meters` (default 30) diterapkan pada
+  `create_request`, `create_geo_tag`, check-in dan check-out; akurasi kosong/nol/melebihi batas ditolak.
+- **Mock location** (`validate_mock_location`): `Block` menolak, `Warn` menyimpan flag dan menjadikan review.
+- **Waktu server di samping waktu perangkat** (`time_flags`): `server_time`/`checkin_time`/`checkout_time` diisi
+  `now_datetime()`; `device_time` disimpan setelah parsing zona waktu klien; selisih disimpan dalam detik dan
+  diberi flag `time_skew_flagged` (|selisih| > `device_time_skew_minutes`) serta `late_sync`
+  (selisih positif > `late_sync_minutes`). Perangkat tanpa waktu perangkat tetap disimpan dengan flag
+  `device_time_missing` di `review_reasons`.
+- `review_required`/`review_reasons` dihitung server. Kode alasan: `mock_location`, `device_time_missing`,
+  `time_skew`, `late_sync` (request/geo-tag); `mock_location`, `outside_radius`, `no_coordinates`,
+  `checkout_outside_radius`, `gps_off`, `checkin_time_skew`, `checkin_late_sync`,
+  `checkin_device_time_missing`, `checkout_time_skew`, `checkout_late_sync`,
+  `checkout_device_time_missing` (Store Visit).
+
+Perubahan API/controller:
+- `outlet.create_request`/`create_geo_tag` menerima `device_time`, `is_mock_location`, `device_id`, `app_version`;
+  controller `Outlet Request`/`Geo Tag Request` memvalidasi foto/akurasi/mock/duplikat dan menolak pengaju
+  mereview pengajuannya sendiri (`review_request`/`review_geo_tag` cek `requested_by == frappe.session.user`;
+  controller cek juga `reviewed_by` dan memaksa reviewer = session user).
+- `Visit` check-in/check-out: akurasi minimum, foto privat baru, koordinat valid, mock, serta flag waktu
+  check-in/check-out; `VISIT_FIELDS`/`LIST_FIELDS` mengembalikan field review/waktu terbaru.
+- `utils/geo.py`: `has_coordinates` menganggap `None` atau `(0, 0)` sebagai tanpa koordinat (kolom Float Frappe
+  menyimpan `0` untuk field kosong). Dipakai `Store Visit` (geo_status `Unknown`), `Geo Tag Request`
+  (`distance_from_existing_m`), dan `outlet.nearby`; outlet tanpa koordinat tidak lagi dianggap berada di 0,0.
+- Review/approval mobile tetap diblokir oleh auth hook Tahap 2 (`review_request`, `review_geo_tag`,
+  `supervision.*`, mutasi REST umum).
+- Script Report baru **`SFA Visit Review`** (`sfa_mobile/report/sfa_visit_review/`) untuk Sales Manager/System
+  Manager: daftar Store Visit dengan `review_required = 1` (luar radius, tanpa koordinat, mock, selisih waktu,
+  terlambat sinkron), filter tanggal & Sales Person, ringkasan jumlah per alasan. Link ditambahkan ke Workspace
+  dan Sidebar `SFA Mobile` (card Laporan SFA).
+
+Test backend baru (`sfa_mobile/tests/test_field_audit.py`, 7 test):
+- Positif: pengajuan outlet unik (tanpa flag review) tersimpan dengan `server_time`/`device_time`; foto privat
+  milik user diterima; manager non-pengaju dapat menyetujui; geotag/visit check-in/out dengan data valid;
+  kunjungan luar radius/tanpa koordinat/terlambat sinkron masuk review; laporan `SFA Visit Review` menampilkan
+  kunjungan review untuk Sales Manager.
+- Negatif: duplikat nomor HP (`62…` vs `08…`), nama mirip, radius koordinat, dan duplikat terhadap pengajuan
+  `Pending` ditolak; pengaju (walau ber-role Sales Manager) ditolak saat `review_request`/`review_geo_tag`;
+  foto kosong, foto publik, foto milik user lain, foto terlampir ke dokumen lain, dan
+  foto yang sudah dipakai ditolak; insert langsung `Outlet Request` tanpa foto tetap ditolak controller;
+  mock `Block` ditolak; akurasi di bawah minimum/ kosong ditolak untuk outlet, geotag, check-in, check-out;
+  foto check-out publik/milik user lain/sama dengan foto check-in ditolak; `mock_location_action=Warn` dan
+  selisih waktu/sinkron terlambat hanya menandai `review_required`/`review_reasons`; laporan menolak Sales User.
+
+Test lama disesuaikan agar memakai foto privat nyata (`SFATestCase.make_photo`: JPEG valid milik user),
+`accuracy` dalam batas, dan `device_time`; `TestOutletApi` membersihkan pengajuan/customer uji antar method
+karena pengujian berbagi transaksi kelas. `test_visit_api.py`, `test_stock_order_sync.py` juga diperbarui.
+
+`bench migrate`:
+1. Backup site (`bench --site <site> backup --with-files`).
+2. Deploy kode lalu `bench --site <site> migrate`: menambah field/kolom baru pada `SFA Settings`,
+   `Outlet Request`, `Geo Tag Request`, `Store Visit`, membuat Script Report `SFA Visit Review`, dan
+   memperbarui Workspace/Sidebar. `after_migrate` idempotent (mengisi default setting baru bila kosong).
+3. `bench --site <site> clear-cache` lalu restart web/worker/RQ. Deploy Flutter bersama server karena
+   aplikasi versi lama tidak mengirim `device_time`/`is_mock_location` untuk NOO/geo-tag (tetap diterima
+   tetapi ditandai review `device_time_missing`/memakai nilai default).
+4. Data lama tidak diubah retroaktif (field baru kosong/`review_required=0`); admin dapat menyaring data
+   lama lewat laporan/field baru setelah ada aktivitas baru. Foto lama tidak divalidasi ulang; hanya
+   transaksi baru yang melewati `validate_photo`.
+
+Rollback:
+- `git revert <commit-tahap-fraud-3>` lalu deploy ulang dan `bench --site <site> migrate`; hapus Script
+  Report `SFA Visit Review` bila masih ada (atau revert file report + migrate). Kolom tambahan boleh
+  dibiarkan (tidak dipakai kode lama) atau drop via `bench --site <site> mariadb` setelah backup; setting
+  baru tidak berbahaya. Restart proses web/worker.
+- File foto privat yang sudah diunggah tetap ada di `private/files` (tidak dihapus rollback); antrean
+  offline di HP tetap tersimpan. Rollback Flutter tidak disarankan tanpa sinkron antrean lebih dulu karena
+  validasi server Tahap 3 menolak data tanpa foto/akurasi/time yang sesuai.

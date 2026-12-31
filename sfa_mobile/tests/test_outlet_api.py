@@ -1,12 +1,40 @@
 import uuid
 
 import frappe
+from frappe.utils import now_datetime
 
 from sfa_mobile.api.v1 import outlet as outlet_api
 from sfa_mobile.tests.base import SFATestCase
 
 
 class TestOutletApi(SFATestCase):
+	def setUp(self):
+		super().setUp()
+		self._cleanup_outlet_requests()
+
+	def _cleanup_outlet_requests(self):
+		frappe.set_user("Administrator")
+		sales_persons = [self.sp_sales1, self.sp_sales2, self.sp_sales_b]
+		for doctype in ("Outlet Request", "Geo Tag Request"):
+			for name in frappe.get_all(
+				doctype,
+				filters={"sales_person": ["in", sales_persons]},
+				pluck="name",
+			):
+				try:
+					frappe.delete_doc(doctype, name, ignore_permissions=True, force=True)
+				except Exception:
+					pass
+		for name in frappe.get_all(
+			"Customer",
+			filters={"custom_sfa_outlet_request": ["is", "set"]},
+			pluck="name",
+		):
+			try:
+				frappe.delete_doc("Customer", name, ignore_permissions=True, force=True)
+			except Exception:
+				pass
+
 	def _create_noo(self, user, uuid_value=None, **overrides):
 		frappe.set_user(user)
 		payload = {
@@ -17,9 +45,11 @@ class TestOutletApi(SFATestCase):
 			"latitude": -5.1405,
 			"longitude": 119.4305,
 			"accuracy": 10,
+			"device_time": now_datetime(),
 			"owner_name": "Pemilik Uji",
 			"phone": "08123456789",
 		}
+		payload.setdefault("photo", self.make_photo(user, "noo"))
 		payload.update(overrides)
 		return outlet_api.create_request(**payload)
 
@@ -134,6 +164,7 @@ class TestOutletApi(SFATestCase):
 			latitude=-5.1410,
 			longitude=119.4310,
 			accuracy=5,
+			device_time=now_datetime(),
 		)
 		self.assertEqual(res["status"], "success")
 		tag = res["data"]

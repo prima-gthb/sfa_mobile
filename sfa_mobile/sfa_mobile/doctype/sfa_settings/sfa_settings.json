@@ -34,6 +34,11 @@
   "column_break_visit",
   "require_reason_no_order",
   "allow_checkin_outside_radius",
+  "outlet_duplicate_radius_meters",
+  "outlet_name_similarity_percent",
+  "column_break_field_guard",
+  "device_time_skew_minutes",
+  "late_sync_minutes",
   "section_location",
   "location_tracking_enabled",
   "location_update_interval_seconds",
@@ -202,6 +207,39 @@
    "fieldtype": "Check",
    "label": "Allow Check-in Outside Radius",
    "default": "1"
+  },
+  {
+   "fieldname": "outlet_duplicate_radius_meters",
+   "fieldtype": "Float",
+   "label": "Outlet Duplicate Radius (m)",
+   "default": "50",
+   "description": "Radius koordinat untuk menolak pengajuan outlet baru yang mirip outlet yang sudah ada."
+  },
+  {
+   "fieldname": "outlet_name_similarity_percent",
+   "fieldtype": "Int",
+   "label": "Outlet Name Similarity (%)",
+   "default": "85",
+   "description": "Batas kemiripan nama (persen) untuk deteksi duplikat pengajuan outlet."
+  },
+  {
+   "fieldname": "column_break_field_guard",
+   "fieldtype": "Column Break",
+   "label": "Column Break Field Guard"
+  },
+  {
+   "fieldname": "device_time_skew_minutes",
+   "fieldtype": "Int",
+   "label": "Device Time Skew Threshold (minutes)",
+   "default": "10",
+   "description": "Selisih waktu perangkat vs server di atas nilai ini ditandai untuk review."
+  },
+  {
+   "fieldname": "late_sync_minutes",
+   "fieldtype": "Int",
+   "label": "Late Sync Threshold (minutes)",
+   "default": "30",
+   "description": "Keterlambatan sinkron (waktu server - waktu perangkat) di atas nilai ini ditandai."
   },
   {
    "fieldname": "section_location",

@@ -1,25 +1,89 @@
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import now_datetime
+from frappe.utils import cint, now_datetime
 
+from sfa_mobile.utils.field_guard import (
+	ensure_no_outlet_duplicate,
+	get_settings,
+	summarize_review_reasons,
+	time_flags,
+	validate_gps_accuracy,
+	validate_mock_location,
+	validate_photo,
+)
 from sfa_mobile.utils.geo import validate_coordinates
 
 MANAGER_ROLES = {"Sales Manager", "System Manager"}
-IMMUTABLE_FIELDS = ("uuid", "prospect_name", "sales_person", "territory", "requested_by")
+IMMUTABLE_FIELDS = (
+	"uuid",
+	"prospect_name",
+	"sales_person",
+	"territory",
+	"requested_by",
+	"device_time",
+	"server_time",
+	"device_time_skew_seconds",
+	"time_skew_flagged",
+	"late_sync",
+	"is_mock_location",
+	"review_required",
+	"review_reasons",
+)
 
 
 class OutletRequest(Document):
 	def before_insert(self):
+		settings = get_settings()
 		user = frappe.session.user
 		if not self.requested_by:
 			self.requested_by = user
 		if self.status and self.status != "Pending":
 			frappe.throw(_("Status awal permintaan outlet harus Pending."), frappe.ValidationError)
 		self.status = "Pending"
-		validate_coordinates(self.latitude, self.longitude)
+		lat, lng = validate_coordinates(self.latitude, self.longitude)
 		if not (set(frappe.get_roles(user)) & MANAGER_ROLES) and self.requested_by != user:
 			frappe.throw(_("requested_by harus akun Anda sendiri."), frappe.PermissionError)
+
+		validate_gps_accuracy(self.accuracy, settings, "pengajuan outlet baru")
+		validate_mock_location(self.is_mock_location, settings, "Pengajuan outlet baru")
+		self.photo = validate_photo(
+			self.photo,
+			user=user,
+			label="Foto outlet",
+			required=True,
+		)
+		if self.photo_inside:
+			self.photo_inside = validate_photo(
+				self.photo_inside,
+				user=user,
+				label="Foto bagian dalam",
+			)
+			if self.photo_inside == self.photo:
+				frappe.throw(
+					_("Foto bagian dalam tidak boleh sama dengan foto outlet."),
+					frappe.ValidationError,
+				)
+		ensure_no_outlet_duplicate(self.prospect_name, self.phone, lat, lng)
+
+		server_time = now_datetime()
+		self.server_time = server_time
+		flags = time_flags(self.device_time, server_time, settings)
+		self.device_time = flags["device_time"]
+		self.device_time_skew_seconds = flags["skew_seconds"]
+		self.time_skew_flagged = flags["time_skew_flagged"]
+		self.late_sync = flags["late_sync"]
+		reasons = []
+		if flags["device_time_missing"]:
+			reasons.append("device_time_missing")
+		if flags["time_skew_flagged"]:
+			reasons.append("time_skew")
+		if flags["late_sync"]:
+			reasons.append("late_sync")
+		if cint(self.is_mock_location):
+			reasons.append("mock_location")
+		self.review_reasons = summarize_review_reasons(reasons)
+		self.review_required = 1 if reasons else 0
 
 	def validate(self):
 		validate_coordinates(self.latitude, self.longitude)
@@ -42,6 +106,16 @@ class OutletRequest(Document):
 				)
 			if self.status not in ("Approved", "Rejected"):
 				frappe.throw(_("Status review tidak valid."), frappe.ValidationError)
+			if self.requested_by == frappe.session.user or self.reviewed_by == self.requested_by:
+				frappe.throw(
+					_("Pengaju tidak dapat menyetujui atau menolak permintaannya sendiri."),
+					frappe.PermissionError,
+				)
+			if self.reviewed_by and self.reviewed_by != frappe.session.user:
+				frappe.throw(_("reviewed_by harus akun Anda sendiri."), frappe.PermissionError)
+			self.reviewed_by = frappe.session.user
+			if not self.reviewed_at:
+				self.reviewed_at = now_datetime()
 			if self.status == "Approved" and not (self.customer and self.address and self.contact):
 				frappe.throw(
 					_("Persetujuan NOO harus menyertakan Customer, Address, dan Contact."),
