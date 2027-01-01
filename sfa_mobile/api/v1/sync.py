@@ -21,6 +21,7 @@ from sfa_mobile.utils.catalog import (
 )
 from sfa_mobile.utils.context import require_roles, require_user_permissions
 from sfa_mobile.utils.dates import parse_client_datetime
+from sfa_mobile.utils.queue_actions import action_data, record_action
 from sfa_mobile.utils.response import exists, success
 from sfa_mobile.utils.sales_team import attach_sales_person
 
@@ -230,9 +231,17 @@ def _parse_operations(operations):
 	return parsed
 
 
+def _record_queue_action(payload):
+	doc, created = record_action(payload)
+	data = {"queue_action": action_data(doc)}
+	return success(data) if created else exists(data)
+
+
 def _run_operation(operation):
 	op_type = operation["type"]
 	payload = operation["payload"]
+	if op_type in ("queue_action", "queue.action", "queue_action_log"):
+		return _record_queue_action(payload)
 	if op_type in ("sales_order", "sales_order_draft", "order_draft"):
 		return order_api.create_draft(**payload)
 	if op_type in ("sales_order_update", "order_update"):

@@ -155,6 +155,22 @@
    "child": 0,
    "collapsible": 0,
    "hidden": 0,
+   "icon": "list-checks",
+   "indent": 0,
+   "is_default_module": 0,
+   "keep_closed": 0,
+   "label": "Queue Action Log",
+   "link_to": "Queue Action Log",
+   "link_type": "DocType",
+   "open_in_new_tab": 0,
+   "show_arrow": 0,
+   "type": "Link"
+  },
+  {
+   "added": 0,
+   "child": 0,
+   "collapsible": 0,
+   "hidden": 0,
    "icon": "chart-column",
    "indent": 0,
    "is_default_module": 0,
@@ -263,7 +279,7 @@
    "type": "Link"
   }
  ],
- "modified": "2026-12-31 17:00:00.000000",
+ "modified": "2027-01-01 07:55:00.000000",
  "modified_by": "Administrator",
  "module": "SFA Mobile",
  "name": "SFA Mobile",

@@ -1,0 +1,166 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "creation": "2027-01-01 07:30:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 0,
+ "engine": "InnoDB",
+ "icon": "list-checks",
+ "field_order": [
+  "action_uuid",
+  "action_type",
+  "column_break_action",
+  "transaction_type",
+  "transaction_uuid",
+  "server_reference",
+  "section_actor",
+  "user",
+  "acted_at",
+  "received_at",
+  "column_break_actor",
+  "device_id",
+  "app_version",
+  "section_detail",
+  "reason",
+  "local_payload",
+  "server_value"
+ ],
+ "fields": [
+  {
+   "fieldname": "action_uuid",
+   "fieldtype": "Data",
+   "label": "Action UUID",
+   "reqd": 1,
+   "unique": 1
+  },
+  {
+   "fieldname": "action_type",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Action Type",
+   "options": "Discard\nUse Server",
+   "reqd": 1
+  },
+  {
+   "fieldname": "column_break_action",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "transaction_type",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Transaction Type",
+   "reqd": 1
+  },
+  {
+   "fieldname": "transaction_uuid",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Transaction UUID",
+   "reqd": 1
+  },
+  {
+   "fieldname": "server_reference",
+   "fieldtype": "Data",
+   "label": "Server Reference"
+  },
+  {
+   "fieldname": "section_actor",
+   "fieldtype": "Section Break",
+   "label": "Actor"
+  },
+  {
+   "fieldname": "user",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "User",
+   "options": "User",
+   "reqd": 1
+  },
+  {
+   "fieldname": "acted_at",
+   "fieldtype": "Datetime",
+   "in_list_view": 1,
+   "label": "Acted At",
+   "reqd": 1
+  },
+  {
+   "fieldname": "received_at",
+   "fieldtype": "Datetime",
+   "label": "Received At",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_actor",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "device_id",
+   "fieldtype": "Data",
+   "label": "Device ID"
+  },
+  {
+   "fieldname": "app_version",
+   "fieldtype": "Data",
+   "label": "App Version"
+  },
+  {
+   "fieldname": "section_detail",
+   "fieldtype": "Section Break",
+   "label": "Detail"
+  },
+  {
+   "fieldname": "reason",
+   "fieldtype": "Small Text",
+   "in_list_view": 1,
+   "label": "Reason"
+  },
+  {
+   "fieldname": "local_payload",
+   "fieldtype": "Long Text",
+   "label": "Local Value (JSON)"
+  },
+  {
+   "fieldname": "server_value",
+   "fieldtype": "Long Text",
+   "label": "Server Value (JSON)"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2027-01-01 07:30:00.000000",
+ "modified_by": "Administrator",
+ "module": "SFA Mobile",
+ "name": "Queue Action Log",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "if_owner": 1,
+   "read": 1,
+   "role": "Sales User"
+  },
+  {
+   "create": 1,
+   "if_owner": 1,
+   "read": 1,
+   "role": "Canvasser"
+  },
+  {
+   "read": 1,
+   "role": "Sales Manager"
+  },
+  {
+   "delete": 1,
+   "read": 1,
+   "role": "System Manager"
+  }
+ ],
+ "quick_entry": 0,
+ "search_fields": "user,action_type,transaction_type,transaction_uuid,reason",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0,
+ "autoname": "hash"
+}

@@ -1097,3 +1097,74 @@ bersih.
 - Antrean offline `expense_claim` di HP tidak dihapus oleh rollback server; setelah
   server kembali ke kode yang mendukung Tahap 6, antrean akan diproses dengan UUID
   yang sama tanpa duplikat.
+
+## Tahap 1 (baru) — antrean transaksi aman dan jejak audit
+
+Tahap ini menutup celah antrean offline di HP tanpa mengubah core Frappe/ERPNext/HRMS.
+
+### DocType baru: `Queue Action Log`
+
+Alasan: tidak ada DocType standar ERPNext/Frappe untuk mencatat keputusan operator mobile
+terhadap antrean offline (pembuangan draft order atau pilihan "Gunakan Data Server").
+`Sync Log` adalah log per batch sinkronisasi, bukan log per keputusan antrean.
+
+Field utama: `action_uuid` (unik, idempotensi), `action_type` (`Discard`/`Use Server`),
+`transaction_type` (jenis operasi antrean), `transaction_uuid`, `server_reference`,
+`user` (aktor dari sesi), `acted_at` (waktu aksi perangkat), `received_at`,
+`device_id`, `app_version`, `reason`, `local_payload` (JSON nilai/data lokal),
+`server_value` (JSON data server untuk konflik).
+
+Aturan server:
+- Hanya `sales_order` / `sales_order_update` (draft order) yang boleh dicatat sebagai `Discard`;
+  operasi pembayaran, nota canvass, retur, absensi, dan kunjungan ditolak dengan error validasi.
+- `Discard` wajib memiliki `reason`.
+- `Use Server` untuk transaksi uang (`payment_entry_draft`, `canvass_invoice`,
+  `canvass_return`, `canvass_payment`, `expense_claim`) wajib memiliki `local_payload`
+  (salinan data lokal tetap tersimpan di server).
+- `user` selalu diambil dari `frappe.session.user`; mencoba mengaku pengguna lain ditolak.
+  Pengguna lain yang mengirim ulang `action_uuid` milik orang lain ditolak.
+- Validasi juga berlaku pada insert langsung/REST/Desk melalui controller `Queue Action Log`.
+
+API: `sync.push` menerima tipe operasi `queue_action` (alias `queue.action`,
+`queue_action_log`) dan menyimpan `Queue Action Log` secara idempoten (`success` lalu `exists`).
+
+Menu: link `Queue Action Log` ditambahkan ke workspace dan sidebar `SFA Mobile`.
+
+### File berubah
+
+- Baru: `sfa_mobile/sfa_mobile/doctype/queue_action_log/` (JSON + controller + `__init__`),
+  `sfa_mobile/utils/queue_actions.py`, `sfa_mobile/tests/test_queue_actions.py`.
+- Diubah: `sfa_mobile/api/v1/sync.py` (dispatch `queue_action`),
+  `sfa_mobile/sfa_mobile/workspace/sfa_mobile/sfa_mobile.json`,
+  `sfa_mobile/sfa_mobile/sidebar/sfa_mobile/sfa_mobile.json`.
+
+### Test positif dan negatif
+
+`sfa_mobile/tests/test_queue_actions.py` (5 test):
+- Positif: `Discard` draft order tercatat lengkap (aksi, jenis, UUID, user sesi, acted_at,
+  received_at, alasan, device, app version, local_payload) dan replay menghasilkan `exists`
+  dengan tetap 1 dokumen; `Use Server` transaksi uang dengan salinan lokal tercatat; payload
+  berisi `user` lain tetap tersimpan sebagai user sesi; `canvass_invoice` Use Server tercatat.
+- Negatif: `Discard` untuk delapan tipe transaksi lindung ditolak tanpa membuat log; `Discard`
+  tanpa alasan ditolak; `Use Server` transaksi uang tanpa `local_payload` ditolak; operasi
+  tanpa `owner_user`/`owner_server` atau milik pengguna lain ditolak; insert langsung `Discard`
+  transaksi non-draft dan `Use Server` transaksi uang tanpa salinan lokal ditolak di controller.
+
+### `bench migrate`
+
+1. Backup site: `bench --site <site> backup --with-files`.
+2. Deploy kode lalu `bench --site <site> migrate` (membuat tabel, permission, dan link workspace/sidebar
+   `Queue Action Log`; memerlukan `after_migrate` yang sudah ada).
+3. `bench --site <site> clear-cache`, restart web/worker/RQ.
+4. Verifikasi: `Queue Action Log` tampil di workspace/sidebar; role Sales User/Canvasser dapat
+   membuat log miliknya sendiri lewat `sync.push` dan Sales Manager dapat membaca; validasi
+   server menolak `Discard` transaksi lindung dan `Use Server` uang tanpa salinan lokal.
+
+### Rollback
+
+- Kode: revert perubahan Tahap 1 lalu `bench --site <site> migrate`. DocType `Queue Action Log`
+  dapat dibiarkan (data audit) atau dihapus setelah backup.
+- Data: restore backup site sebelum migrate bila ingin menghilangkan dokumen log yang sudah dibuat.
+- Antrean `queue_action` yang belum terkirim di HP tetap berada di perangkat; setelah server lama
+  kembali, `sync.push` akan menolak tipe `queue_action` (status gagal) sampai kode Tahap 1
+  dipasang kembali atau antrean ditinjau manual. Jangan hapus dokumen antrean transaksi lindung.

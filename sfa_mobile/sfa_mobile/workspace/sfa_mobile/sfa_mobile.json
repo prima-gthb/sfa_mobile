@@ -74,7 +74,7 @@
    "hidden": 0,
    "is_query_report": 0,
    "label": "Transaksi SFA",
-   "link_count": 6,
+   "link_count": 7,
    "onboard": 0,
    "type": "Card Break"
   },
@@ -141,6 +141,16 @@
   {
    "hidden": 0,
    "is_query_report": 0,
+   "label": "Queue Action Log",
+   "link_count": 0,
+   "link_to": "Queue Action Log",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
    "label": "Pengaturan SFA",
    "link_count": 4,
    "onboard": 0,
@@ -187,7 +197,7 @@
    "type": "Link"
   }
  ],
- "modified": "2026-12-31 17:00:00.000000",
+ "modified": "2027-01-01 07:55:00.000000",
  "modified_by": "Administrator",
  "module": "SFA Mobile",
  "name": "SFA Mobile",
