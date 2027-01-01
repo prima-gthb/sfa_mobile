@@ -13,6 +13,7 @@ from sfa_mobile.utils.payment_limits import (
 	lock_invoices,
 	validate_reference_limits,
 )
+from sfa_mobile.utils.field_guard import normalize_file_url
 from sfa_mobile.utils.sales_cash import ensure_sales_cash_account, is_cash_mode
 from sfa_mobile.utils.supervision import resolve_scope_sales_persons
 from sfa_mobile.utils.response import conflict, exists, success
@@ -53,6 +54,7 @@ PAYMENT_FIELDS = [
 	"custom_sfa_sales_person",
 	"custom_sfa_client_created_at",
 	"custom_sfa_receipt_no",
+	"custom_sfa_transfer_proof",
 	"party_type",
 	"party",
 	"party_name",
@@ -366,13 +368,14 @@ def _resolve_payment_references(customer, amount, sales_invoice, references, mod
 	return customer, amount, parsed, invoices
 
 
-def _payload_signature(customer, amount, mode_of_payment, store_visit, parsed, canvass_session=None):
+def _payload_signature(customer, amount, mode_of_payment, store_visit, parsed, canvass_session=None, transfer_proof=None):
 	return {
 		"customer": customer,
 		"amount": round(flt(amount), 2),
 		"mode_of_payment": mode_of_payment or None,
 		"store_visit": store_visit or None,
 		"canvass_session": canvass_session or None,
+		"transfer_proof": transfer_proof or None,
 		"references": sorted(
 			(row["reference_name"], round(flt(row["allocated_amount"]), 2)) for row in parsed
 		),
@@ -386,6 +389,7 @@ def _doc_signature(doc):
 		"mode_of_payment": doc.mode_of_payment or None,
 		"store_visit": doc.custom_sfa_store_visit or None,
 		"canvass_session": doc.get("custom_sfa_canvass_session") or None,
+		"transfer_proof": doc.get("custom_sfa_transfer_proof") or None,
 		"references": sorted(
 			(row.reference_name, round(flt(row.allocated_amount), 2))
 			for row in doc.get("references") or []
@@ -468,7 +472,7 @@ def _validate_store_visit(store_visit, customer, mode, names, ctx):
 	return visit.name
 
 
-def _build_payment_entry(uuid, customer, amount, parsed, invoices, mode_of_payment, reference_no, reference_date, remarks, store_visit, client_created_at, ctx, mode, names, canvass_session=None):
+def _build_payment_entry(uuid, customer, amount, parsed, invoices, mode_of_payment, reference_no, reference_date, remarks, store_visit, client_created_at, ctx, mode, names, canvass_session=None, transfer_proof=None):
 	invoice = invoices[0]
 	company = invoice.company
 	sales_person = _invoice_sales_person(invoice)
@@ -520,11 +524,16 @@ def _build_payment_entry(uuid, customer, amount, parsed, invoices, mode_of_payme
 		"custom_sfa_store_visit": visit_name,
 		"custom_sfa_canvass_session": canvass_session,
 		"custom_sfa_client_created_at": parse_client_datetime(client_created_at) or now_datetime(),
+		"custom_sfa_transfer_proof": transfer_proof,
 		"references": reference_rows,
 	}
 	doc = frappe.get_doc(payload)
 	doc.flags.ignore_sfa_payment_limit = True
 	doc.insert()
+	if transfer_proof:
+		from sfa_mobile.utils.billing_guard import attach_transfer_proof
+
+		attach_transfer_proof(doc.name, transfer_proof)
 	return doc
 
 
@@ -656,6 +665,8 @@ def payment_draft(
 	store_visit=None,
 	client_created_at=None,
 	canvass_session=None,
+	transfer_proof=None,
+	photo=None,
 ):
 	require_roles(BILLING_ROLES)
 	ctx = get_user_context()
@@ -704,8 +715,16 @@ def payment_draft(
 					_("Sales Invoice retur tidak dapat dibayar melalui sesi canvass."),
 					frappe.ValidationError,
 				)
+	proof_input = transfer_proof or photo
+	proof_signature = normalize_file_url(proof_input) if proof_input else None
 	signature = _payload_signature(
-		customer, amount, mode_of_payment, store_visit, parsed, canvass_session=canvass_session
+		customer,
+		amount,
+		mode_of_payment,
+		store_visit,
+		parsed,
+		canvass_session=canvass_session,
+		transfer_proof=proof_signature,
 	)
 	existing = _find_payment_by_uuid(uuid)
 	if existing:
@@ -724,6 +743,13 @@ def payment_draft(
 		exclude_uuid=str(uuid),
 		lock=True,
 	)
+	from sfa_mobile.utils.billing_guard import validate_payment_transfer_proof_input
+
+	proof_url = validate_payment_transfer_proof_input(
+		proof_input,
+		mode_of_payment,
+		user=frappe.session.user,
+	)
 	try:
 		doc = _build_payment_entry(
 			uuid,
@@ -741,6 +767,7 @@ def payment_draft(
 			mode,
 			names,
 			canvass_session=canvass_session,
+			transfer_proof=proof_url,
 		)
 	except frappe.DuplicateEntryError:
 		existing = _find_payment_by_uuid(uuid)

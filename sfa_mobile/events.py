@@ -158,13 +158,23 @@ def _guard_manager_sales_invoice(doc):
 
 
 def payment_entry_validate(doc, method=None):
-	from sfa_mobile.utils.billing_guard import ensure_receipt_number
+	from sfa_mobile.utils.billing_guard import (
+		ensure_receipt_number,
+		validate_payment_entry_transfer_proof,
+	)
 	from sfa_mobile.utils.canvass import validate_canvass_payment_entry
 	from sfa_mobile.utils.payment_limits import validate_payment_entry_limits
 
 	validate_canvass_payment_entry(doc, method=method)
 	validate_payment_entry_limits(doc)
+	validate_payment_entry_transfer_proof(doc, validate_new_file=doc.is_new())
 	ensure_receipt_number(doc)
+
+
+def payment_entry_before_submit(doc, method=None):
+	from sfa_mobile.utils.billing_guard import validate_payment_entry_transfer_proof
+
+	validate_payment_entry_transfer_proof(doc, require_attachment=True)
 
 
 def stock_reconciliation_validate(doc, method=None):

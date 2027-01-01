@@ -70,6 +70,7 @@ doc_events = {
 	},
 	"Payment Entry": {
 		"validate": "sfa_mobile.events.payment_entry_validate",
+		"before_submit": "sfa_mobile.events.payment_entry_before_submit",
 	},
 	"Stock Entry": {
 		"validate": "sfa_mobile.events.stock_entry_validate",

@@ -584,5 +584,16 @@
   "fieldtype": "Check",
   "insert_after": "employee_name",
   "module": "SFA Mobile"
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Payment Entry-custom_sfa_transfer_proof",
+  "dt": "Payment Entry",
+  "fieldname": "custom_sfa_transfer_proof",
+  "label": "SFA Transfer Proof",
+  "fieldtype": "Attach Image",
+  "insert_after": "custom_sfa_receipt_no",
+  "module": "SFA Mobile",
+  "no_copy": 1
  }
 ]

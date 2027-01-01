@@ -870,6 +870,8 @@ def payment(
 	remarks=None,
 	client_created_at=None,
 	session=None,
+	transfer_proof=None,
+	photo=None,
 ):
 	ctx = _canvasser_context()
 	session_name = session
@@ -894,6 +896,8 @@ def payment(
 		remarks=remarks,
 		client_created_at=client_created_at,
 		canvass_session=session_doc.name,
+		transfer_proof=transfer_proof,
+		photo=photo,
 	)
 
 

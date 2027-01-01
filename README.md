@@ -1765,3 +1765,76 @@ kegagalan/error baseline yang sama dengan Tahap 0–4 (`test_supervision_summary
   offline lama yang belum memiliki foto tidak dihapus; saat dikirim akan gagal dengan pesan
   `Selfie absensi wajib diisi.` dan tetap dapat di-retry/review setelah aplikasi diperbarui.
   Antrean baru menyimpan `photoBytes` di outbox dan foto diunggah sebelum absensi dikirim.
+
+## Bukti transfer non-tunai (Tahap 2)
+
+Pembayaran dengan Mode of Payment bertipe selain Cash wajib menyertakan foto bukti transfer privat.
+Tidak ada DocType baru; core tidak diubah.
+
+### Perubahan
+
+- **Custom field**: `Payment Entry.custom_sfa_transfer_proof` (Attach Image, `no_copy`) dan
+  `PHOTO_USAGE_FIELDS` Payment Entry agar File bukti tidak dapat dipakai ulang.
+- `utils/billing_guard.py`:
+  - `requires_transfer_proof(mode_of_payment)` memakai `is_cash_mode` (hanya tipe `Cash` yang
+    dikecualikan).
+  - `validate_payment_transfer_proof_input` memakai `validate_photo` (File privat, milik user,
+    belum terpakai dan belum dilampirkan) untuk validasi awal.
+  - `attach_transfer_proof` menautkan File ke Payment Entry (`attached_to_doctype=Payment Entry`,
+    `attached_to_name=<PE>`, `is_private=1`).
+  - `validate_payment_entry_transfer_proof` dipakai hook validasi dan before_submit; menolak
+    Payment Entry SFA non-tunai tanpa bukti, file publik, file dokumen lain, dan saat submit
+    mewajibkan File sudah terlampir pada Payment Entry tersebut.
+- `api/v1/billing.py`:
+  - `payment_draft` menerima `transfer_proof` (alias `photo` untuk antrean offline), memvalidasi
+    bukti sebelum membuat draft, menolak idempotensi UUID sama tanpa membuat duplikat, menyertakan
+    bukti pada signature idempotensi, menyimpan field pada Payment Entry, lalu melampirkan File.
+  - `PAYMENT_FIELDS` memuat `custom_sfa_transfer_proof`.
+- `api/v1/canvass.py`: `payment` meneruskan `transfer_proof`/`photo` ke `billing.payment_draft`.
+- `events.py`: `payment_entry_validate` memvalidasi bukti untuk draft/insert SFA; hook baru
+  `payment_entry_before_submit` memastikan bukti terlampir saat submit (termasuk submit dari
+  Desk/REST/sync).
+- `sync.push`: operasi `payment_entry_draft` dan `canvass_payment` menerima field `transfer_proof`
+  atau `photo`; validasi server yang sama berlaku. Tidak ada perubahan kontrak endpoint Flutter.
+
+### File berubah
+
+- Diubah: `sfa_mobile/utils/billing_guard.py`, `sfa_mobile/utils/field_guard.py`,
+  `sfa_mobile/api/v1/billing.py`, `sfa_mobile/api/v1/canvass.py`, `sfa_mobile/events.py`,
+  `sfa_mobile/hooks.py`, `sfa_mobile/fixtures/custom_field.json`,
+  `sfa_mobile/tests/test_payment_limits.py`, `sfa_mobile/tests/test_canvass.py`.
+
+### Test positif dan negatif
+
+`sfa_mobile/tests/test_payment_limits.py` (7 test lulus, 47,333 detik):
+- Positif: Cash tanpa bukti berhasil; non-tunai dengan File privat milik user berhasil, respons
+  memuat `custom_sfa_transfer_proof`, File `is_private=1` dengan `attached_to_doctype=Payment Entry`
+  dan `attached_to_name` draft, retry UUID sama mengembalikan `exists` tanpa duplikat; `sync.push`
+  dengan field `photo` berhasil; submit Payment Entry non-tunai dengan bukti terlampir berhasil.
+- Negatif: non-tunai tanpa bukti ditolak `Foto bukti transfer wajib diisi.`; file publik ditolak
+  `File privat`; file milik sales lain ditolak `PermissionError`; `sync.push` tanpa foto gagal;
+  submit draft yang bukti/lampirannya dihapus ditolak dan `docstatus` tetap 0.
+
+`sfa_mobile/tests/test_canvass.py` (16 test lulus, 61,574 detik): positif pembayaran canvass
+non-tunai dengan bukti, File terlampir dan submit berhasil; `sync.push` `canvass_payment` dengan
+foto berhasil; negatif tanpa bukti ditolak `Foto bukti transfer wajib diisi.`.
+
+### `bench migrate`
+
+1. Backup site: `bench --site <site> backup --with-files`.
+2. Deploy kode lalu `bench --site <site> migrate` (menambah custom field
+   `Payment Entry.custom_sfa_transfer_proof`). Di `dev-bench` site `site1.localhost` migrate
+   selesai exit 0.
+3. `bench --site <site> clear-cache`, restart web/worker/RQ.
+4. Verifikasi: form Payment Entry menampilkan field bukti transfer; pembayaran Cash tanpa bukti
+   tetap bisa; non-tunai tanpa bukti ditolak di API dan `sync.push`; submit non-tunai SFA tanpa
+   lampiran ditolak.
+
+### Rollback
+
+- Kode: revert perubahan Tahap 2 lalu `bench --site <site> migrate`. Custom field boleh dibiarkan
+  atau restore backup site bila ingin bersih total.
+- Data: Payment Entry yang sudah memiliki bukti tetap aman; draft non-tunai lama yang belum punya
+  bukti tidak dihapus dan akan ditolak saat submit sampai dilengkapi bukti. Antrean offline HP
+  yang berisi `photoBytes` tidak dihapus; setelah server lama terpasang, kirim ulang tetap dapat
+  diproses.

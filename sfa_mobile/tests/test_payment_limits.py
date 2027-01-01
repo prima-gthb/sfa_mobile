@@ -149,7 +149,16 @@ class SFAPaymentLimitTestCase(SFATestCase):
 		doc.submit()
 		return doc.name
 
-	def _payment_draft(self, invoice, amount, uuid_value=None, mode="Cash", user=None):
+	def _payment_draft(
+		self,
+		invoice,
+		amount,
+		uuid_value=None,
+		mode="Cash",
+		user=None,
+		transfer_proof=None,
+		reference_date=None,
+	):
 		frappe.set_user(user or self.user_sales1)
 		return billing_api.payment_draft(
 			uuid=uuid_value or str(uuid.uuid4()),
@@ -157,7 +166,35 @@ class SFAPaymentLimitTestCase(SFATestCase):
 			amount=amount,
 			mode_of_payment=mode,
 			reference_no="TRX-PAYLIMIT",
+			reference_date=reference_date,
+			transfer_proof=transfer_proof,
 		)
+
+	def _make_noncash_mode(self):
+		frappe.set_user("Administrator")
+		mode_name = f"SFA Bank Transfer {self.suffix}"
+		if frappe.db.exists("Mode of Payment", mode_name):
+			return mode_name
+		bank_account = frappe.db.get_value("Company", self.company, "default_bank_account")
+		doc = frappe.get_doc(
+			{
+				"doctype": "Mode of Payment",
+				"mode_of_payment": mode_name,
+				"type": "Bank",
+				"enabled": 1,
+				"accounts": [
+					{"company": self.company, "default_account": bank_account}
+				],
+			}
+		)
+		doc.insert(ignore_permissions=True)
+		self.addCleanup(self._delete_noncash_mode, mode_name)
+		return mode_name
+
+	def _delete_noncash_mode(self, mode_name):
+		frappe.set_user("Administrator")
+		if frappe.db.exists("Mode of Payment", mode_name):
+			frappe.delete_doc("Mode of Payment", mode_name, ignore_permissions=True, force=True)
 
 	def _submit_payment(self, name):
 		frappe.set_user(self.user_accounts)
@@ -420,3 +457,163 @@ class SFAPaymentLimitTestCase(SFATestCase):
 			execute_to_daily_deposit(
 				{"company": self.company, "from_date": self.today, "to_date": self.today}
 			)
+
+	def test_cash_payment_does_not_require_transfer_proof(self):
+		invoice = self._make_invoice(100000)
+		res = self._payment_draft(invoice, 30000, mode="Cash")
+		self.assertEqual(res["status"], "success")
+		self.assertFalse(res["data"]["payment"].get("custom_sfa_transfer_proof"))
+
+	def test_noncash_payment_requires_private_transfer_proof_and_attaches_file(self):
+		invoice = self._make_invoice(100000)
+		mode = self._make_noncash_mode()
+
+		with self.assertRaises(frappe.ValidationError) as missing:
+			self._payment_draft(
+				invoice, 50000, mode=mode, reference_date=str(self.today)
+			)
+		self.assertIn("Foto bukti transfer wajib diisi", str(missing.exception))
+
+		public_photo = self.make_photo(
+			self.user_sales1, "proof-public", is_private=0
+		)
+		with self.assertRaises(frappe.ValidationError) as public:
+			self._payment_draft(
+				invoice,
+				50000,
+				mode=mode,
+				transfer_proof=public_photo,
+				reference_date=str(self.today),
+			)
+		self.assertIn("File privat", str(public.exception))
+
+		foreign_photo = self.make_photo(self.user_sales2, "proof-foreign")
+		with self.assertRaises(frappe.PermissionError):
+			self._payment_draft(
+				invoice,
+				50000,
+				mode=mode,
+				transfer_proof=foreign_photo,
+				reference_date=str(self.today),
+			)
+
+		uid = str(uuid.uuid4())
+		photo = self.make_photo(self.user_sales1, "proof-valid")
+		created = self._payment_draft(
+			invoice,
+			50000,
+			uuid_value=uid,
+			mode=mode,
+			transfer_proof=photo,
+			reference_date=str(self.today),
+		)
+		self.assertEqual(created["status"], "success")
+		payment = created["data"]["payment"]
+		self.assertEqual(payment["custom_sfa_transfer_proof"], photo)
+		file_row = frappe.db.get_value(
+			"File",
+			{"file_url": photo},
+			["is_private", "attached_to_doctype", "attached_to_name"],
+			as_dict=True,
+		)
+		self.assertEqual(file_row.is_private, 1)
+		self.assertEqual(file_row.attached_to_doctype, "Payment Entry")
+		self.assertEqual(file_row.attached_to_name, payment["name"])
+
+		replay = self._payment_draft(
+			invoice,
+			50000,
+			uuid_value=uid,
+			mode=mode,
+			transfer_proof=photo,
+			reference_date=str(self.today),
+		)
+		self.assertEqual(replay["status"], "exists")
+		self.assertEqual(replay["data"]["payment"]["name"], payment["name"])
+		self.assertEqual(frappe.db.count("Payment Entry", {"custom_sfa_uuid": uid}), 1)
+
+	def test_noncash_sync_push_photo_and_submit_requires_attachment(self):
+		invoice = self._make_invoice(100000)
+		mode = self._make_noncash_mode()
+		frappe.set_user(self.user_sales1)
+
+		missing_uuid = str(uuid.uuid4())
+		missing_op = {
+			"op_uuid": missing_uuid,
+			"type": "payment_entry_draft",
+			**sync_owner_fields(),
+			"payload": {
+				"uuid": missing_uuid,
+				"sales_invoice": invoice,
+				"amount": 40000,
+				"mode_of_payment": mode,
+				"reference_no": "TRX-SYNC-MISSING",
+				"reference_date": str(self.today),
+			},
+		}
+		missing = sync_api.push(operations=[missing_op])["data"]
+		self.assertEqual(missing["results"][0]["status"], "failed")
+		self.assertIn("Foto bukti transfer wajib diisi", missing["results"][0]["message"])
+
+		photo = self.make_photo(self.user_sales1, "proof-sync")
+		sync_uuid = str(uuid.uuid4())
+		sync_op = {
+			"op_uuid": sync_uuid,
+			"type": "payment_entry_draft",
+			**sync_owner_fields(),
+			"payload": {
+				"uuid": sync_uuid,
+				"sales_invoice": invoice,
+				"amount": 40000,
+				"mode_of_payment": mode,
+				"reference_no": "TRX-SYNC",
+				"reference_date": str(self.today),
+				"photo": photo,
+			},
+		}
+		pushed = sync_api.push(operations=[sync_op])["data"]
+		self.assertEqual(pushed["results"][0]["status"], "success")
+		payment = pushed["results"][0]["data"]["payment"]
+		self.assertEqual(payment["custom_sfa_transfer_proof"], photo)
+		self.assertEqual(
+			frappe.db.get_value(
+				"File", {"file_url": photo}, "attached_to_name"
+			),
+			payment["name"],
+		)
+
+		# Submit berhasil saat lampiran sah.
+		submitted = self._submit_payment(payment["name"])
+		self.assertEqual(submitted["status"], "success")
+
+		# Draft non-tunai tanpa lampiran ditolak saat submit.
+		second_invoice = self._make_invoice(80000)
+		second_photo = self.make_photo(self.user_sales1, "proof-submit")
+		second = self._payment_draft(
+			second_invoice,
+			30000,
+			mode=mode,
+			transfer_proof=second_photo,
+			reference_date=str(self.today),
+		)["data"]["payment"]
+		frappe.set_user("Administrator")
+		file_doc = frappe.get_doc(
+			"File", frappe.db.get_value("File", {"file_url": second_photo}, "name")
+		)
+		file_doc.attached_to_doctype = None
+		file_doc.attached_to_name = None
+		file_doc.save(ignore_permissions=True)
+		frappe.db.set_value(
+			"Payment Entry",
+			second["name"],
+			"custom_sfa_transfer_proof",
+			None,
+			update_modified=False,
+		)
+		frappe.set_user(self.user_accounts)
+		with self.assertRaises(frappe.ValidationError) as submit_missing:
+			billing_api.submit_payment(name=second["name"])
+		self.assertIn("bukti transfer", str(submit_missing.exception).lower())
+		self.assertEqual(
+			frappe.db.get_value("Payment Entry", second["name"], "docstatus"), 0
+		)

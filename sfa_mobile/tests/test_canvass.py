@@ -319,6 +319,32 @@ class SFACanvassTestCase(SFATestCase):
 		frappe.set_user(self.user_accounts)
 		return billing_api.submit_payment(name=payment_name)
 
+	def _make_noncash_mode(self):
+		frappe.set_user("Administrator")
+		mode_name = f"SFA Canvass Transfer {self.suffix}"
+		if frappe.db.exists("Mode of Payment", mode_name):
+			return mode_name
+		bank_account = frappe.db.get_value("Company", self.company, "default_bank_account")
+		doc = frappe.get_doc(
+			{
+				"doctype": "Mode of Payment",
+				"mode_of_payment": mode_name,
+				"type": "Bank",
+				"enabled": 1,
+				"accounts": [
+					{"company": self.company, "default_account": bank_account}
+				],
+			}
+		)
+		doc.insert(ignore_permissions=True)
+		self.addCleanup(self._delete_noncash_mode, mode_name)
+		return mode_name
+
+	def _delete_noncash_mode(self, mode_name):
+		frappe.set_user("Administrator")
+		if frappe.db.exists("Mode of Payment", mode_name):
+			frappe.delete_doc("Mode of Payment", mode_name, ignore_permissions=True, force=True)
+
 	def _approve_and_receive_return(self, name):
 		previous = frappe.session.user
 		try:
@@ -1523,4 +1549,73 @@ class SFACanvassTestCase(SFATestCase):
 		frappe.set_user("Administrator")
 		self.assertEqual(
 			frappe.db.count("Queue Action Log", {"transaction_uuid": op_uuid}), 1
+		)
+
+	def test_canvass_noncash_payment_requires_transfer_proof(self):
+		session = self._open_session()
+		self._load_stock(session, qty=5)
+		invoice = self._invoice(session, qty=2)["data"]["invoice"]
+		mode = self._make_noncash_mode()
+		frappe.set_user(self.user_canvasser)
+		with self.assertRaises(frappe.ValidationError) as missing:
+			canvass_api.payment(
+				uuid=str(uuid.uuid4()),
+				sales_invoice=invoice["name"],
+				amount=20000,
+				mode_of_payment=mode,
+				reference_no="TRX-CV-NOPROOF",
+				reference_date=self.today,
+			)
+		self.assertIn("Foto bukti transfer wajib diisi", str(missing.exception))
+
+		photo = self.make_photo(self.user_canvasser, "cv-proof")
+		paid = canvass_api.payment(
+			uuid=str(uuid.uuid4()),
+			sales_invoice=invoice["name"],
+			amount=20000,
+			mode_of_payment=mode,
+			reference_no="TRX-CV-PROOF",
+			reference_date=self.today,
+			transfer_proof=photo,
+		)
+		self.assertEqual(paid["status"], "success")
+		payment = paid["data"]["payment"]
+		self.assertEqual(payment["custom_sfa_transfer_proof"], photo)
+		file_row = frappe.db.get_value(
+			"File",
+			{"file_url": photo},
+			["is_private", "attached_to_doctype", "attached_to_name"],
+			as_dict=True,
+		)
+		self.assertEqual(file_row.is_private, 1)
+		self.assertEqual(file_row.attached_to_doctype, "Payment Entry")
+		self.assertEqual(file_row.attached_to_name, payment["name"])
+		submitted = self._submit_payment(payment["name"])
+		self.assertEqual(submitted["status"], "success")
+
+		# Pembayaran canvass offline dengan foto lewat sync.push.
+		second_invoice = self._invoice(session, qty=1)["data"]["invoice"]
+		frappe.set_user(self.user_canvasser)
+		sync_photo = self.make_photo(self.user_canvasser, "cv-proof-sync")
+		sync_uuid = str(uuid.uuid4())
+		op = {
+			"op_uuid": sync_uuid,
+			"type": "canvass_payment",
+			**sync_owner_fields(),
+			"payload": {
+				"uuid": sync_uuid,
+				"session": session,
+				"sales_invoice": second_invoice["name"],
+				"amount": 10000,
+				"mode_of_payment": mode,
+				"reference_no": "TRX-CV-SYNC",
+				"reference_date": self.today,
+				"photo": sync_photo,
+			},
+		}
+		pushed = sync_api.push(operations=[op])["data"]
+		self.assertEqual(pushed["results"][0]["status"], "success")
+		self.assertEqual(
+			pushed["results"][0]["data"]["payment"]["custom_sfa_transfer_proof"],
+			sync_photo,
 		)

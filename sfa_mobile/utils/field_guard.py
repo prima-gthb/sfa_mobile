@@ -13,6 +13,7 @@ PHOTO_USAGE_FIELDS = {
 	"Geo Tag Request": ("photo",),
 	"Store Visit": ("checkin_photo", "checkout_photo"),
 	"Employee Checkin": ("custom_sfa_photo",),
+	"Payment Entry": ("custom_sfa_transfer_proof",),
 }
 CUSTOMER_PHOTO_FIELDS = ("image", "custom_sfa_photo_inside")
 
