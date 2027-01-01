@@ -50,6 +50,10 @@ from sfa_mobile.utils.sales_team import (
 from sfa_mobile.utils.dates import parse_client_datetime
 from sfa_mobile.utils.response import conflict, exists, success
 from sfa_mobile.utils.supervision import allowed_sales_person_names
+from sfa_mobile.utils.taxes import (
+	apply_sales_taxes_to_document,
+	tax_config_from_reference,
+)
 
 CANVASS_ROLES = ("Canvasser",)
 CANVASS_READ_ROLES = ("Canvasser", "Sales Manager", "Accounts User", "Stock User")
@@ -478,6 +482,10 @@ def invoice(
 	session=None,
 	store_visit=None,
 	client_created_at=None,
+	tax_category=None,
+	taxes_and_charges=None,
+	taxes=None,
+	**kwargs,
 ):
 	ctx = _canvasser_context()
 	if not uuid:
@@ -517,14 +525,15 @@ def invoice(
 		company,
 		session_doc.vehicle_warehouse,
 	)
+	posting_date = getdate(nowdate())
 	try:
 		doc = frappe.get_doc(
 			{
 				"doctype": "Sales Invoice",
 				"customer": customer,
 				"company": company,
-				"posting_date": getdate(nowdate()),
-				"due_date": getdate(nowdate()),
+				"posting_date": posting_date,
+				"due_date": posting_date,
 				"currency": first_pricing["currency"],
 				"conversion_rate": first_pricing["conversion_rate"] or 1,
 				"selling_price_list": first_pricing["price_list"],
@@ -541,6 +550,9 @@ def invoice(
 				"sales_team": [sales_team_row(ctx["sales_person"])],
 				"items": rows,
 			}
+		)
+		apply_sales_taxes_to_document(
+			doc, customer_doc=customer_doc, company=company, posting_date=posting_date
 		)
 		doc.insert()
 		doc.submit()
@@ -585,6 +597,10 @@ def create_return(
 	items=None,
 	session=None,
 	client_created_at=None,
+	tax_category=None,
+	taxes_and_charges=None,
+	taxes=None,
+	**kwargs,
 ):
 	ctx = _canvasser_context()
 	if not uuid:
@@ -700,6 +716,8 @@ def create_return(
 				or income_account_for(item_code, company),
 				"cost_center": original_row.cost_center
 				or frappe.get_cached_value("Company", company, "cost_center"),
+				"item_tax_template": original_row.get("item_tax_template"),
+				"item_tax_rate": original_row.get("item_tax_rate"),
 				"sales_invoice_item": original_row.name,
 			}
 		)
@@ -727,6 +745,7 @@ def create_return(
 				"custom_sfa_client_created_at": parse_client_datetime(client_created_at) or now_datetime(),
 				"sales_team": [sales_team_row(ctx["sales_person"])],
 				"items": return_rows,
+				**tax_config_from_reference(original),
 			}
 		)
 		doc.insert()

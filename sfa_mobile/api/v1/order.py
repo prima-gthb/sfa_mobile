@@ -35,6 +35,7 @@ from sfa_mobile.utils.sales_team import (
 	scoped_name_filter,
 )
 from sfa_mobile.utils.security import is_mobile_request
+from sfa_mobile.utils.taxes import apply_sales_taxes_to_document
 
 FIELD_ROLES = ("Sales User", "Canvasser")
 LIST_ROLES = ("Sales User", "Canvasser", "Sales Manager")
@@ -523,6 +524,10 @@ def create_draft(
 	delivery_date=None,
 	client_created_at=None,
 	comment=None,
+	tax_category=None,
+	taxes_and_charges=None,
+	taxes=None,
+	**kwargs,
 ):
 	require_roles(FIELD_ROLES)
 	ctx = get_user_context(require_employee=True, require_sales_person=True)
@@ -572,19 +577,9 @@ def create_draft(
 		so_rows_for_check = [
 			row for row in rows if not cint(row.get("is_free_item"))
 		]
-		estimated_total = sum(
-			flt(row["qty"]) * flt(row["rate"]) for row in so_rows_for_check
-		)
 		warehouses_for_check = [
 			wh for wh in allowed if wh["name"] in {row["warehouse"] for row in so_rows_for_check}
 		]
-		_warnings_from_rows(
-			so_rows_for_check,
-			warehouses_for_check,
-			customer,
-			company,
-			estimated_total,
-		)
 
 		payload = {
 			"doctype": "Sales Order",
@@ -615,6 +610,17 @@ def create_draft(
 		if payment_terms and frappe.db.exists("Payment Terms Template", payment_terms):
 			payload["payment_terms_template"] = payment_terms
 		doc = frappe.get_doc(payload)
+		apply_sales_taxes_to_document(
+			doc, customer_doc=customer_doc, company=company, posting_date=tx_date
+		)
+		doc.calculate_taxes_and_totals()
+		_warnings_from_rows(
+			so_rows_for_check,
+			warehouses_for_check,
+			customer,
+			company,
+			doc.grand_total,
+		)
 		doc.insert()
 		_add_order_comment(doc, comment)
 	except frappe.DuplicateEntryError:
@@ -633,7 +639,19 @@ def create_draft(
 
 
 @frappe.whitelist()
-def update_draft(name=None, uuid=None, items=None, warehouse=None, delivery_date=None, modified=None, comment=None):
+def update_draft(
+	name=None,
+	uuid=None,
+	items=None,
+	warehouse=None,
+	delivery_date=None,
+	modified=None,
+	comment=None,
+	tax_category=None,
+	taxes_and_charges=None,
+	taxes=None,
+	**kwargs,
+):
 	require_roles(FIELD_ROLES)
 	ctx = get_user_context(require_employee=True, require_sales_person=True)
 	if not name and uuid:
@@ -696,17 +714,9 @@ def update_draft(name=None, uuid=None, items=None, warehouse=None, delivery_date
 			new_delivery,
 		)
 		so_rows_for_check = [row for row in rows if not cint(row.get("is_free_item"))]
-		estimated_total = sum(flt(row["qty"]) * flt(row["rate"]) for row in so_rows_for_check)
 		warehouses_for_check = [
 			wh for wh in allowed if wh["name"] in {row["warehouse"] for row in so_rows_for_check}
 		]
-		_warnings_from_rows(
-			so_rows_for_check,
-			warehouses_for_check,
-			doc.customer,
-			company,
-			estimated_total,
-		)
 		doc.set("items", [])
 		for row in rows:
 			doc.append("items", row)
@@ -717,14 +727,33 @@ def update_draft(name=None, uuid=None, items=None, warehouse=None, delivery_date
 		doc.selling_price_list = first_pricing["price_list"]
 		doc.price_list_currency = first_pricing["price_list_currency"]
 		doc.plc_conversion_rate = 1
+		apply_sales_taxes_to_document(
+			doc, customer_doc=customer_doc, company=company, posting_date=tx_date
+		)
+		doc.calculate_taxes_and_totals()
+		_warnings_from_rows(
+			so_rows_for_check,
+			warehouses_for_check,
+			doc.customer,
+			company,
+			doc.grand_total,
+		)
 		doc.save()
 	else:
+		changed = False
 		if warehouse or delivery_date:
 			doc.set_warehouse = default_warehouse
 			doc.delivery_date = new_delivery
 			for row in doc.get("items") or []:
 				row.warehouse = default_warehouse
 				row.delivery_date = new_delivery
+			changed = True
+		if apply_sales_taxes_to_document(
+			doc, customer_doc=customer_doc, company=company, posting_date=tx_date
+		):
+			changed = True
+		if changed:
+			doc.calculate_taxes_and_totals()
 			doc.save()
 
 	_add_order_comment(doc, comment)

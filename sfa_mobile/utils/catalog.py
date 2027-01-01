@@ -284,6 +284,7 @@ def get_pricing_details(
 	uom=None,
 	warehouse=None,
 	transaction_date=None,
+	tax_category=None,
 ):
 	"""Server-side price, discount and promo via ERPNext pricing engine."""
 	if customer and not customer_doc:
@@ -316,6 +317,7 @@ def get_pricing_details(
 			"ignore_pricing_rule": 0,
 			"update_stock": 0,
 			"is_pos": 0,
+			"tax_category": tax_category,
 		}
 	)
 	out = get_item_details(args)
@@ -415,6 +417,8 @@ def get_pricing_details(
 		"has_pricing_rule": cint(out.get("has_pricing_rule")),
 		"pricing_rules_raw": raw_rules if isinstance(raw_rules, str) else "",
 		"pricing_rules": rules,
+		"item_tax_template": out.get("item_tax_template"),
+		"item_tax_rate": out.get("item_tax_rate"),
 		"promo": {
 			"has_promo": bool(rules or free_items),
 			"rules": rules,

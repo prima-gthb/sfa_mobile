@@ -1168,3 +1168,78 @@ Menu: link `Queue Action Log` ditambahkan ke workspace dan sidebar `SFA Mobile`.
 - Antrean `queue_action` yang belum terkirim di HP tetap berada di perangkat; setelah server lama
   kembali, `sync.push` akan menolak tipe `queue_action` (status gagal) sampai kode Tahap 1
   dipasang kembali atau antrean ditinjau manual. Jangan hapus dokumen antrean transaksi lindung.
+
+## Tahap 2 (baru) — PPN dihitung server dengan mekanisme standar ERPNext
+
+Tahap ini tidak menambah DocType, custom field, atau patch data. Pajak sepenuhnya memakai
+mekanisme standar ERPNext: `Tax Category`, `Tax Rule`, `Sales Taxes and Charges Template`,
+`Item Tax Template`, dan template default (`is_default=1` perusahaan).
+
+Aturan server:
+- `order.create_draft`, `order.update_draft`, `canvass.invoice`, `canvass.create_return`, dan
+  seluruh jalur `sync.push` menghitung pajak di server. Argumen `tax_category`,
+  `taxes_and_charges`, `taxes`, dan nilai pajak lain yang dikirim HP diterima lalu diabaikan.
+- `sfa_mobile/utils/taxes.py` menentukan `tax_category` lewat alamat Customer standar
+  (`Accounts Settings.determine_address_tax_category_from`), mencari template lewat
+  `erpnext.accounts.party.set_taxes` (Tax Rule), lalu fallback ke template default perusahaan.
+  Baris pajak diambil dari template standar; item memakai `Item Tax Template` aktif; baris pajak
+  tambahan dari item tax template ditambahkan dengan `set_by_item_tax_template=1`.
+- Perhitungan DPP/PPN/total memakai mesin pajak ERPNext (`calculate_taxes_and_totals`), termasuk
+  harga include pajak (`included_in_print_rate=1`) dan exclude pajak. Outlet tanpa PPN
+  menghasilkan pajak 0 bila tidak ada Tax Rule/default template/Item Tax Template yang berlaku.
+- Create/update draft Sales Order menghitung ulang total setelah pajak sebelum pemeriksaan
+  limit kredit dan pisah nota. `order_guard` memakai `grand_total`/`base_grand_total` setelah
+  pajak, sehingga limit kredit dan ambang pisah nota memakai total setelah PPN.
+- Invoice canvass baru dihitung pajaknya sebelum insert/submit. Retur canvass menyalin
+  `tax_category`, `taxes_and_charges`, baris pajak, `item_tax_template`, dan `item_tax_rate`
+  dari faktur asal sehingga mengikuti faktur asal meskipun master pajak berubah.
+- Respons `order` sudah memuat `net_total`, `total_taxes_and_charges`, `grand_total`; respons
+  `invoice` canvass ditambah `net_total`, `base_net_total`, `total_taxes_and_charges`,
+  `base_total_taxes_and_charges`.
+- Dokumen submitted tidak diubah. Tidak ada patch yang mengubah draft lama; draft lama yang
+  belum berisi pajak cukup dilaporkan dan akan dihitung ulang saat di-update lewat API.
+
+### File berubah
+
+- Baru: `sfa_mobile/utils/taxes.py`, `sfa_mobile/tests/test_taxes.py`.
+- Diubah: `sfa_mobile/api/v1/order.py`, `sfa_mobile/api/v1/canvass.py`,
+  `sfa_mobile/utils/canvass.py`, `sfa_mobile/utils/catalog.py`.
+
+### Test positif dan negatif
+
+`sfa_mobile/tests/test_taxes.py` (7 test, dijalankan di `dev-bench` site `site1.localhost`):
+- Positif harga exclude PPN 11%: Sales Order qty 2 × 10.000 → DPP 20.000, PPN 2.200, total
+  22.200; Invoice canvass qty 2 × 10.000 → DPP 20.000, PPN 2.200, total 22.200.
+- Positif harga include PPN 11%: item 11.100 → DPP 10.000, PPN 1.100, total 11.100 untuk
+  Sales Order dan invoice canvass; baris pajak `included_in_print_rate=1`.
+- Positif outlet tanpa PPN: Sales Order dan invoice canvass 10.000 → PPN 0, total 10.000.
+- Positif update draft Sales Order qty 1 → qty 2 menghitung ulang PPN menjadi 2.200.
+- Positif fallback template default (`is_default=1`) dan `Item Tax Template` 11% sama-sama
+  menghasilkan PPN 1.100 atas DPP 10.000.
+- Positif retur canvass qty 3 (DPP 30.000, PPN 3.300, total 33.300) diretur qty 1 setelah
+  `tax_category` customer dihapus: retur tetap mengikuti faktur asal dengan DPP -10.000,
+  PPN -1.100, total -11.100; faktur asal submitted tidak berubah.
+- Positif limit kredit dan pisah nota memakai total setelah pajak: subtotal 20.000 dengan PPN
+  2.200 ditolak limit kredit 21.000; dua order masing-masing 22.200 ditandai pisah nota
+  (`combined_total` 44.400) pada ambang 41.000 padahal subtotal sebelum pajak 40.000.
+- Negatif: nilai `tax_category`, `taxes_and_charges`, `taxes`, dan total dari HP diabaikan pada
+  API langsung maupun `sync.push` (pajak tetap 11% server, bukan 50% kiriman HP).
+- Negatif: limit kredit memblokir order sebelum dokumen dibuat (0 Sales Order tersimpan).
+
+### `bench migrate`
+
+1. Backup site: `bench --site <site> backup --with-files`.
+2. Deploy kode lalu `bench --site <site> migrate` (tidak ada skema/DocType/custom field baru;
+   langkah ini tetap dijalankan untuk memastikan hook dan cache konsisten).
+3. `bench --site <site> clear-cache`, restart web/worker/RQ.
+4. Verifikasi konfigurasi standar ERPNext: Tax Category, Tax Rule, Sales Taxes and Charges
+   Template (include/exclude), Item Tax Template bila dipakai, dan template default perusahaan.
+
+### Rollback
+
+- Kode: revert perubahan Tahap 2 lalu `bench --site <site> migrate`/restart. Tidak ada skema
+  atau data baru yang perlu dihapus karena tahap ini tidak menambah DocType/custom field.
+- Data: restore backup site sebelum deploy hanya bila perlu mengembalikan nilai dokumen draft
+  yang sudah sempat di-update; dokumen submitted tidak diubah oleh kode Tahap 2.
+- Antrean offline di HP tidak terpengaruh; setelah rollback server lama kembali menghitung pajak
+  sesuai kode sebelumnya, dan antrean tidak perlu dihapus.
