@@ -5,7 +5,8 @@ from frappe.client import set_value
 from frappe.utils import now_datetime
 
 from sfa_mobile.api.v1 import outlet as outlet_api
-from sfa_mobile.tests.base import SFATestCase
+from sfa_mobile.api.v1 import sync as sync_api
+from sfa_mobile.tests.base import SFATestCase, sync_owner_fields
 
 
 class TestOutletApi(SFATestCase):
@@ -294,3 +295,114 @@ class TestOutletApi(SFATestCase):
 		frappe.set_user(self.user_sales1)
 		with self.assertRaises(frappe.PermissionError):
 			outlet_api.geo_tag_coordinate_mismatches()
+
+	def test_request_and_geo_tag_list_sales_own_only_and_status_filter(self):
+		own_noo = self._create_noo(self.user_sales1)["data"]
+		other_noo = self._create_noo(
+			self.user_sales2,
+			prospect_name=f"_Test SFA Outlet Sales2 {self.suffix} {uuid.uuid4().hex[:6]}",
+			phone=f"0813{uuid.uuid4().hex[:8]}",
+			latitude=-5.1600,
+			longitude=119.4305,
+		)["data"]
+
+		frappe.set_user(self.user_sales1)
+		geo_own = outlet_api.create_geo_tag(
+			uuid=str(uuid.uuid4()),
+			customer=self.customer_a1,
+			latitude=-5.1411,
+			longitude=119.4311,
+			accuracy=5,
+			device_time=now_datetime(),
+			photo=self.make_photo(self.user_sales1, "geo-own"),
+		)["data"]
+		frappe.set_user(self.user_sales2)
+		geo_other = outlet_api.create_geo_tag(
+			uuid=str(uuid.uuid4()),
+			customer=self.customer_sales2,
+			latitude=-5.1422,
+			longitude=119.4322,
+			accuracy=5,
+			device_time=now_datetime(),
+			photo=self.make_photo(self.user_sales2, "geo-other"),
+		)["data"]
+
+		frappe.set_user(self.user_sales1)
+		own_requests = outlet_api.request_list(limit=100)["data"]
+		own_names = {row["name"] for row in own_requests}
+		self.assertIn(own_noo["name"], own_names)
+		self.assertNotIn(other_noo["name"], own_names)
+		pending_requests = outlet_api.request_list(status="Pending", limit=100)["data"]
+		self.assertIn(own_noo["name"], {row["name"] for row in pending_requests})
+		approved_requests = outlet_api.request_list(status="Approved", limit=100)["data"]
+		self.assertNotIn(own_noo["name"], {row["name"] for row in approved_requests})
+		self.assertIn("review_notes", own_requests[0])
+
+		own_geo = outlet_api.geo_tag_list(limit=100)["data"]
+		own_geo_names = {row["name"] for row in own_geo}
+		self.assertIn(geo_own["name"], own_geo_names)
+		self.assertNotIn(geo_other["name"], own_geo_names)
+		self.assertIn("review_notes", own_geo[0])
+		with self.assertRaises(frappe.PermissionError):
+			outlet_api.geo_tag_detail(geo_other["name"])
+
+		frappe.set_user(self.user_manager_a)
+		manager_requests = outlet_api.request_list(limit=100)["data"]
+		manager_geo = outlet_api.geo_tag_list(limit=100)["data"]
+		self.assertIn(own_noo["name"], {row["name"] for row in manager_requests})
+		self.assertIn(other_noo["name"], {row["name"] for row in manager_requests})
+		self.assertIn(geo_own["name"], {row["name"] for row in manager_geo})
+		self.assertIn(geo_other["name"], {row["name"] for row in manager_geo})
+
+	def test_offline_sync_push_outlet_request_and_geo_tag_with_photo(self):
+		frappe.set_user(self.user_sales1)
+		noo_uuid = str(uuid.uuid4())
+		geo_uuid = str(uuid.uuid4())
+		noo_op = {
+			"op_uuid": noo_uuid,
+			"type": "outlet_request",
+			**sync_owner_fields(),
+			"payload": {
+				"uuid": noo_uuid,
+				"prospect_name": f"_Test SFA NOO Offline {self.suffix}",
+				"address_line1": "Jl. Offline 1",
+				"territory": self.territory_a,
+				"latitude": -5.1405,
+				"longitude": 119.4305,
+				"accuracy": 10,
+				"device_time": str(now_datetime()),
+				"photo": self.make_photo(self.user_sales1, "noo-offline"),
+			},
+		}
+		geo_op = {
+			"op_uuid": geo_uuid,
+			"type": "geo_tag",
+			**sync_owner_fields(),
+			"payload": {
+				"uuid": geo_uuid,
+				"customer": self.customer_a1,
+				"latitude": -5.1415,
+				"longitude": 119.4315,
+				"accuracy": 5,
+				"device_time": str(now_datetime()),
+				"request_type": "Update",
+				"photo": self.make_photo(self.user_sales1, "geo-offline"),
+			},
+		}
+		result = sync_api.push(operations=[noo_op, geo_op])["data"]
+		self.assertEqual(
+			[row["status"] for row in result["results"]], ["success", "success"]
+		)
+		self.assertEqual(result["results"][0]["data"]["status"], "Pending")
+		self.assertEqual(result["results"][1]["data"]["status"], "Pending")
+
+		replay = sync_api.push(operations=[noo_op, geo_op])["data"]
+		self.assertEqual(
+			[row["status"] for row in replay["results"]], ["exists", "exists"]
+		)
+		self.assertEqual(
+			frappe.db.count("Outlet Request", {"uuid": noo_uuid}), 1
+		)
+		self.assertEqual(
+			frappe.db.count("Geo Tag Request", {"uuid": geo_uuid}), 1
+		)

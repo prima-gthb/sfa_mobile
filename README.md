@@ -1838,3 +1838,33 @@ foto berhasil; negatif tanpa bukti ditolak `Foto bukti transfer wajib diisi.`.
   bukti tidak dihapus dan akan ditolak saat submit sampai dilengkapi bukti. Antrean offline HP
   yang berisi `photoBytes` tidak dihapus; setelah server lama terpasang, kirim ulang tetap dapat
   diproses.
+
+## Status pengajuan NOO dan geo-tag di HP (Tahap 3)
+
+Tidak ada perubahan kode produksi backend pada tahap ini; endpoint `outlet.request_list`,
+`outlet.geo_tag_list`, dan operasi `sync.push` untuk `outlet_request`/`geo_tag` sudah tersedia dan
+dipakai ulang. Perubahan backend hanya penambahan test cakupan/status dan sinkron offline.
+
+### Test positif dan negatif
+
+`sfa_mobile/tests/test_outlet_api.py` (11 test lulus, 34,678 detik):
+- Positif: `request_list`/`geo_tag_list` untuk sales hanya mengembalikan pengajuan miliknya
+  (NOO dan geo-tag sales lain tidak terlihat, `geo_tag_detail` milik sales lain ditolak
+  `PermissionError`); filter `status=Pending`/`Approved` berjalan; field `review_notes` tersedia
+  untuk layar HP; Sales Manager dalam scope melihat pengajuan tim; `sync.push` dua operasi offline
+  `outlet_request` dan `geo_tag` dengan foto privat berhasil membuat dokumen `Pending`, replay
+  UUID sama mengembalikan `exists` tanpa duplikat.
+- Negatif: akses detail geo-tag milik sales lain ditolak (di atas); validasi duplikat/scope
+  pengajuan yang sudah ada tetap lulus.
+
+### `bench migrate`
+
+Tidak ada migrasi skema/data baru untuk Tahap 3. `bench migrate` tidak diperlukan bila Tahap 2
+sudah dijalankan. Verifikasi: panggil `outlet.request_list`/`outlet.geo_tag_list` dari aplikasi
+versi `1.1.2` dan pastikan pengajuan sales lain tidak muncul.
+
+### Rollback
+
+- Kode: revert perubahan test Tahap 3 (backend tidak mengubah perilaku produksi).
+- Data: tidak ada data yang dibuat oleh layar status; antrean offline NOO/geo-tag di HP tetap
+  berada di perangkat dan dapat dikirim ulang setelah server lama terpasang.
