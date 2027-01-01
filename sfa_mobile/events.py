@@ -34,6 +34,33 @@ def employee_checkin_before_insert(doc, method=None):
 	if getattr(doc, "custom_sfa_is_mock_location", 0) and settings.mock_location_action == "Block":
 		frappe.throw(_("Mock location terdeteksi. Absensi ditolak."), frappe.ValidationError)
 
+	from sfa_mobile.utils.attendance import evaluate_attendance_radius
+	from sfa_mobile.utils.field_guard import validate_photo
+
+	doc.custom_sfa_photo = validate_photo(
+		doc.get("custom_sfa_photo"),
+		user=user,
+		label="Selfie absensi",
+		required=True,
+	)
+	radius_result = evaluate_attendance_radius(
+		employee.name, doc.time, doc.latitude, doc.longitude, settings
+	)
+	if radius_result.get("outside"):
+		if radius_result.get("action") == "warn":
+			doc.custom_sfa_outside_radius = 1
+		else:
+			frappe.throw(
+				_(
+					"Absensi di luar radius lokasi kerja. Jarak {0} m, radius {1} m."
+				).format(
+					radius_result.get("distance_m"), radius_result.get("radius_m")
+				),
+				frappe.ValidationError,
+			)
+	else:
+		doc.custom_sfa_outside_radius = 0
+
 
 def sales_order_validate(doc, method=None):
 	from sfa_mobile.utils.order_guard import apply_order_guard

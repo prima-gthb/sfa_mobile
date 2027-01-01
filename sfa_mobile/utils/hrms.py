@@ -88,6 +88,58 @@ def _active_shift_assignment(employee, on_date):
 	return rows[0][0] if rows else None
 
 
+def default_attendance_shift_location():
+	if not frappe.db.exists("DocType", "Shift Location"):
+		return None
+	settings = frappe.get_cached_doc("SFA Settings")
+	location = settings.get("attendance_default_shift_location")
+	if location and frappe.db.exists("Shift Location", location):
+		return location
+	return None
+
+
+def resolve_attendance_shift_location(employee, at_time=None):
+	"""Ambil Shift Location dari Shift Assignment HRMS, fallback ke setting SFA."""
+	if not employee or not frappe.db.exists("DocType", "Shift Location"):
+		return None
+	employee_meta = frappe.get_meta("Employee")
+	if employee_meta.has_field("custom_sfa_allow_outside_radius"):
+		if cint(frappe.db.get_value("Employee", employee, "custom_sfa_allow_outside_radius")):
+			return {"exempt": True}
+	location_name = None
+	if frappe.db.exists("DocType", "Shift Assignment"):
+		on_date = getdate(at_time or nowdate())
+		rows = frappe.db.sql(
+			"""
+			select shift_location
+			from `tabShift Assignment`
+			where employee = %s
+			  and docstatus = 1
+			  and status = 'Active'
+			  and start_date <= %s
+			  and (end_date is null or end_date >= %s)
+			order by (shift_location is not null and shift_location != '') desc,
+			         start_date desc, creation desc
+			limit 1
+			""",
+			(employee, on_date, on_date),
+			as_dict=True,
+		)
+		if rows:
+			location_name = rows[0].get("shift_location")
+	if not location_name:
+		location_name = default_attendance_shift_location()
+	if not location_name or not frappe.db.exists("Shift Location", location_name):
+		return None
+	loc = frappe.db.get_value(
+		"Shift Location",
+		location_name,
+		["name", "checkin_radius", "latitude", "longitude"],
+		as_dict=True,
+	)
+	return dict(loc) if loc else None
+
+
 def ensure_shift_assignment(employee, company=None, start_date=None):
 	"""Buat Shift Assignment aktif yang sudah submit agar fetch_shift HRMS mengenali shift."""
 	if not (
@@ -111,16 +163,18 @@ def ensure_shift_assignment(employee, company=None, start_date=None):
 	savepoint = "sfa_ensure_shift_assignment"
 	frappe.db.savepoint(savepoint)
 	try:
-		doc = frappe.get_doc(
-			{
-				"doctype": "Shift Assignment",
-				"employee": employee,
-				"shift_type": shift_type,
-				"company": employee_company,
-				"start_date": on_date,
-				"status": "Active",
-			}
-		)
+		assignment = {
+			"doctype": "Shift Assignment",
+			"employee": employee,
+			"shift_type": shift_type,
+			"company": employee_company,
+			"start_date": on_date,
+			"status": "Active",
+		}
+		default_location = default_attendance_shift_location()
+		if default_location and frappe.get_meta("Shift Assignment").has_field("shift_location"):
+			assignment["shift_location"] = default_location
+		doc = frappe.get_doc(assignment)
 		doc.insert(ignore_permissions=True)
 		doc.submit()
 	except Exception:

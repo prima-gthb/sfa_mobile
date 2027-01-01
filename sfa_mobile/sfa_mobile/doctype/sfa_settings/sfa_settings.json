@@ -47,6 +47,8 @@
   "column_break_location",
   "location_retention_days",
   "require_location_consent",
+  "attendance_radius_action",
+  "attendance_default_shift_location",
   "section_sales",
   "credit_limit_action",
   "overdue_invoice_action",
@@ -371,17 +373,32 @@
    "fieldname": "min_app_version",
    "fieldtype": "Data",
    "label": "Minimum App Version",
-   "default": "1.0.0",
+   "default": "1.1.2",
    "description": "Versi aplikasi minimum yang diterima server (format x.y.z)."
   },
   {
    "fieldname": "visit_no_order_reasons",
    "fieldtype": "Small Text",
    "label": "Visit No Order Reasons"
+  },
+  {
+   "fieldname": "attendance_radius_action",
+   "fieldtype": "Select",
+   "label": "Attendance Radius Action",
+   "options": "Block\nWarn",
+   "default": "Block",
+   "description": "Aksi saat absensi di luar radius Shift Location."
+  },
+  {
+   "fieldname": "attendance_default_shift_location",
+   "fieldtype": "Link",
+   "label": "Default Attendance Shift Location",
+   "options": "Shift Location",
+   "description": "Dipakai bila karyawan belum memiliki Shift Assignment dengan Shift Location."
   }
  ],
  "links": [],
- "modified": "2027-01-01 09:30:00.000000",
+ "modified": "2027-01-01 11:45:00.000000",
  "modified_by": "Administrator",
  "module": "SFA Mobile",
  "name": "SFA Settings",

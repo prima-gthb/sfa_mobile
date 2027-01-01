@@ -34,6 +34,8 @@ SAFE_SETTINGS_FIELDS = (
 	"location_batch_size",
 	"location_retention_days",
 	"require_location_consent",
+	"attendance_radius_action",
+	"attendance_default_shift_location",
 	"credit_limit_action",
 	"overdue_invoice_action",
 	"canvass_cash_exempt_from_credit",

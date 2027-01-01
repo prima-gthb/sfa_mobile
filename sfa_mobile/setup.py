@@ -30,6 +30,8 @@ SETTINGS_DEFAULTS = {
 	"location_batch_size": 50,
 	"location_retention_days": 30,
 	"require_location_consent": 1,
+	"attendance_radius_action": "Block",
+	"attendance_default_shift_location": "",
 	"credit_limit_action": "Warn",
 	"overdue_invoice_action": "Warn",
 	"canvass_cash_exempt_from_credit": 0,
@@ -40,7 +42,7 @@ SETTINGS_DEFAULTS = {
 	"sync_page_size": 200,
 	"max_sync_retries": 5,
 	"offline_stock_max_age_hours": 24,
-	"min_app_version": "1.0.0",
+	"min_app_version": "1.1.2",
 	"visit_no_order_reasons": (
 		"Toko Tutup\nPemilik Tidak Ada\nStok Masih Ada\nTidak Ada Dana\nHarga Tidak Cocok\nLainnya"
 	),
@@ -426,6 +428,9 @@ def ensure_settings():
 	changed = False
 	for field, value in SETTINGS_DEFAULTS.items():
 		if doc.get(field) in (None, ""):
+			doc.set(field, value)
+			changed = True
+		elif field == "min_app_version" and doc.get(field) == "1.0.0":
 			doc.set(field, value)
 			changed = True
 	if changed:

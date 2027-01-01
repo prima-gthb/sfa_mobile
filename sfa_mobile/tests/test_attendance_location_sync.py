@@ -23,6 +23,7 @@ class TestAttendanceApi(SFATestCase):
 			longitude=119.43,
 			accuracy=8,
 			device_id="dev-1",
+			photo=self.make_photo(self.user_sales1, "att-in"),
 		)
 		self.assertEqual(checkin["status"], "success")
 		self.assertEqual(checkin["data"]["log_type"], "IN")
@@ -40,6 +41,7 @@ class TestAttendanceApi(SFATestCase):
 			longitude=119.43,
 			accuracy=8,
 			device_id="dev-1",
+			photo=self.make_photo(self.user_sales1, "att-out"),
 		)
 		self.assertEqual(checkout["data"]["log_type"], "OUT")
 		status = attendance_api.status()
@@ -47,7 +49,11 @@ class TestAttendanceApi(SFATestCase):
 
 		with self.assertRaises(frappe.ValidationError):
 			attendance_api.checkin(
-				latitude=-5.14, longitude=119.43, device_id="dev-1", is_mock_location=1
+				latitude=-5.14,
+				longitude=119.43,
+				device_id="dev-1",
+				is_mock_location=1,
+				photo=self.make_photo(self.user_sales1, "att-mock"),
 			)
 
 		history = attendance_api.history()["data"]
@@ -71,6 +77,7 @@ class TestAttendanceApi(SFATestCase):
 			device_id="dev-offline",
 			device_time=in_time,
 			uuid=in_uuid,
+			photo=self.make_photo(self.user_sales1, "att-off-in"),
 		)
 		self.assertEqual(checkin["status"], "success")
 		self.assertEqual(checkin["data"]["custom_sfa_uuid"], in_uuid)
@@ -105,6 +112,7 @@ class TestAttendanceApi(SFATestCase):
 			device_id="dev-offline",
 			device_time=out_time,
 			uuid=out_uuid,
+			photo=self.make_photo(self.user_sales1, "att-off-out"),
 		)
 		self.assertEqual(checkout["status"], "success")
 		self.assertEqual(checkout["data"]["log_type"], "OUT")
@@ -147,7 +155,12 @@ class TestLocationApi(SFATestCase):
 		self.assertEqual(no_attendance["data"]["created"], 0)
 		self.assertTrue(no_attendance["data"]["rejected"])
 
-		attendance_api.checkin(latitude=-5.14, longitude=119.43, device_id="dev-1")
+		attendance_api.checkin(
+			latitude=-5.14,
+			longitude=119.43,
+			device_id="dev-1",
+			photo=self.make_photo(self.user_sales1, "att-loc-in"),
+		)
 		p1, p2 = self._point(), self._point()
 		pushed = location_api.push(points=[p1, p2])
 		self.assertEqual(pushed["data"]["created"], 2)
@@ -162,7 +175,12 @@ class TestLocationApi(SFATestCase):
 		self.assertTrue(mock["data"]["rejected"])
 
 		time.sleep(1.05)
-		attendance_api.checkout(latitude=-5.14, longitude=119.43, device_id="dev-1")
+		attendance_api.checkout(
+			latitude=-5.14,
+			longitude=119.43,
+			device_id="dev-1",
+			photo=self.make_photo(self.user_sales1, "att-loc-out"),
+		)
 		after_out = location_api.push(points=[self._point()])
 		self.assertEqual(after_out["data"]["created"], 0)
 		self.assertTrue(after_out["data"]["rejected"])
@@ -215,6 +233,7 @@ class TestSyncApi(SFATestCase):
 					"device_id": "dev-offline",
 					"device_time": "2026-02-02T08:00:00+00:00",
 					"is_mock_location": 0,
+					"photo": self.make_photo(self.user_sales1, "att-sync-in"),
 				},
 			},
 			{
@@ -229,6 +248,7 @@ class TestSyncApi(SFATestCase):
 					"device_id": "dev-offline",
 					"device_time": "2026-02-02T17:00:00+00:00",
 					"is_mock_location": 0,
+					"photo": self.make_photo(self.user_sales1, "att-sync-out"),
 				},
 			},
 		]
@@ -269,3 +289,338 @@ class TestSyncApi(SFATestCase):
 		self.assertEqual(first["data"]["name"], second["data"]["name"])
 		logs = sync_api.logs()["data"]
 		self.assertIn(first["data"]["name"], {row["name"] for row in logs})
+
+
+class TestAttendanceRadiusAndPhoto(SFATestCase):
+	def setUp(self):
+		super().setUp()
+		self._attendance_cleanup()
+
+	def tearDown(self):
+		super().tearDown()
+		self._attendance_cleanup()
+
+	def _attendance_cleanup(self):
+		frappe.set_user("Administrator")
+		for name in frappe.get_all(
+			"Shift Assignment",
+			filters={"employee": self.emp_sales1},
+			pluck="name",
+		):
+			doc = frappe.get_doc("Shift Assignment", name)
+			if doc.docstatus == 1:
+				try:
+					doc.cancel()
+				except Exception:
+					pass
+			try:
+				frappe.delete_doc("Shift Assignment", name, ignore_permissions=True, force=True)
+			except Exception:
+				pass
+		if frappe.db.exists("Employee", self.emp_sales1):
+			frappe.db.set_value(
+				"Employee",
+				self.emp_sales1,
+				"custom_sfa_allow_outside_radius",
+				0,
+				update_modified=False,
+			)
+		for name in frappe.get_all(
+			"Employee Checkin",
+			filters={"employee": self.emp_sales1},
+			pluck="name",
+		):
+			try:
+				frappe.delete_doc("Employee Checkin", name, ignore_permissions=True, force=True)
+			except Exception:
+				pass
+		settings = frappe.get_single("SFA Settings")
+		settings.attendance_radius_action = "Block"
+		settings.attendance_default_shift_location = None
+		settings.save()
+		for name in frappe.get_all(
+			"Shift Location",
+			filters={"location_name": ["like", f"SFA Test Location {self.suffix}%"]},
+			pluck="name",
+		):
+			try:
+				frappe.delete_doc("Shift Location", name, ignore_permissions=True, force=True)
+			except Exception:
+				pass
+
+	def _make_location(self, radius=100):
+		doc = frappe.get_doc(
+			{
+				"doctype": "Shift Location",
+				"location_name": f"SFA Test Location {self.suffix} {uuid.uuid4().hex[:6]}",
+				"checkin_radius": radius,
+				"latitude": -5.14,
+				"longitude": 119.43,
+			}
+		)
+		doc.insert(ignore_permissions=True)
+		return doc.name
+
+	def _make_assignment(self, location, shift_type=None):
+		if not shift_type:
+			from sfa_mobile.utils.hrms import ensure_field_shift
+
+			shift_type = ensure_field_shift()
+		doc = frappe.get_doc(
+			{
+				"doctype": "Shift Assignment",
+				"employee": self.emp_sales1,
+				"shift_type": shift_type,
+				"company": self.company,
+				"start_date": frappe.utils.getdate(frappe.utils.nowdate()),
+				"status": "Active",
+				"shift_location": location,
+			}
+		)
+		doc.insert(ignore_permissions=True)
+		doc.submit()
+		return doc.name
+
+	def _set_radius_settings(self, action="Block", default_location=None):
+		frappe.set_user("Administrator")
+		settings = frappe.get_single("SFA Settings")
+		settings.attendance_radius_action = action
+		settings.attendance_default_shift_location = default_location
+		settings.save()
+
+	def test_attendance_selfie_required_private_owned_and_unused(self):
+		frappe.set_user(self.user_sales1)
+		with self.assertRaises(frappe.ValidationError) as missing:
+			attendance_api.checkin(
+				latitude=-5.14,
+				longitude=119.43,
+				accuracy=8,
+				device_id="dev-selfie",
+				uuid=str(uuid.uuid4()),
+			)
+		self.assertIn("Selfie absensi wajib diisi", str(missing.exception))
+
+		public_photo = self.make_photo(
+			self.user_sales1, "att-public", is_private=0
+		)
+		with self.assertRaises(frappe.ValidationError) as public:
+			attendance_api.checkin(
+				latitude=-5.14,
+				longitude=119.43,
+				accuracy=8,
+				device_id="dev-selfie",
+				uuid=str(uuid.uuid4()),
+				photo=public_photo,
+			)
+		self.assertIn("File privat", str(public.exception))
+
+		foreign_photo = self.make_photo(self.user_sales2, "att-foreign")
+		with self.assertRaises(frappe.PermissionError):
+			attendance_api.checkin(
+				latitude=-5.14,
+				longitude=119.43,
+				accuracy=8,
+				device_id="dev-selfie",
+				uuid=str(uuid.uuid4()),
+				photo=foreign_photo,
+			)
+
+		photo_url = self.make_photo(self.user_sales1, "att-used")
+		checkin = attendance_api.checkin(
+			latitude=-5.14,
+			longitude=119.43,
+			accuracy=8,
+			device_id="dev-selfie",
+			uuid=str(uuid.uuid4()),
+			photo=photo_url,
+		)
+		self.assertEqual(checkin["status"], "success")
+		self.assertEqual(checkin["data"]["custom_sfa_photo"], photo_url)
+		with self.assertRaises(frappe.ValidationError):
+			attendance_api.checkout(
+				latitude=-5.14,
+				longitude=119.43,
+				accuracy=8,
+				device_id="dev-selfie",
+				uuid=str(uuid.uuid4()),
+				photo=photo_url,
+			)
+		checkout = attendance_api.checkout(
+			latitude=-5.14,
+			longitude=119.43,
+			accuracy=8,
+			device_id="dev-selfie",
+			uuid=str(uuid.uuid4()),
+			photo=self.make_photo(self.user_sales1, "att-used-out"),
+		)
+		self.assertEqual(checkout["status"], "success")
+
+	def test_attendance_radius_block_warn_and_employee_exemption(self):
+		location = self._make_location(radius=100)
+		self._make_assignment(location)
+		self._set_radius_settings("Block")
+
+		frappe.set_user(self.user_sales1)
+		outside_lat, outside_lng = -5.15, 119.44
+		with self.assertRaises(frappe.ValidationError) as blocked:
+			attendance_api.checkin(
+				latitude=outside_lat,
+				longitude=outside_lng,
+				accuracy=8,
+				device_id="dev-radius",
+				uuid=str(uuid.uuid4()),
+				photo=self.make_photo(self.user_sales1, "att-radius-block"),
+			)
+		self.assertIn("di luar radius", str(blocked.exception).lower())
+		self.assertEqual(
+			frappe.db.count("Employee Checkin", {"employee": self.emp_sales1}), 0
+		)
+
+		self._set_radius_settings("Warn")
+		frappe.set_user(self.user_sales1)
+		warn_in = attendance_api.checkin(
+			latitude=outside_lat,
+			longitude=outside_lng,
+			accuracy=8,
+			device_id="dev-radius",
+			uuid=str(uuid.uuid4()),
+			photo=self.make_photo(self.user_sales1, "att-radius-warn-in"),
+		)
+		self.assertEqual(warn_in["status"], "success")
+		self.assertEqual(warn_in["data"]["custom_sfa_outside_radius"], 1)
+
+		self._set_radius_settings("Block")
+		frappe.set_user(self.user_sales1)
+		with self.assertRaises(frappe.ValidationError):
+			attendance_api.checkout(
+				latitude=outside_lat,
+				longitude=outside_lng,
+				accuracy=8,
+				device_id="dev-radius",
+				uuid=str(uuid.uuid4()),
+				photo=self.make_photo(self.user_sales1, "att-radius-block-out"),
+			)
+		self._set_radius_settings("Warn")
+		frappe.set_user(self.user_sales1)
+		time.sleep(1.05)
+		warn_out = attendance_api.checkout(
+			latitude=outside_lat,
+			longitude=outside_lng,
+			accuracy=8,
+			device_id="dev-radius",
+			uuid=str(uuid.uuid4()),
+			photo=self.make_photo(self.user_sales1, "att-radius-warn-out"),
+		)
+		self.assertEqual(warn_out["data"]["custom_sfa_outside_radius"], 1)
+
+		# Karyawan dengan pengecualian per karyawan boleh absen di luar radius.
+		frappe.set_user("Administrator")
+		frappe.db.set_value(
+			"Employee",
+			self.emp_sales1,
+			"custom_sfa_allow_outside_radius",
+			1,
+			update_modified=False,
+		)
+		self._set_radius_settings("Block")
+		frappe.set_user(self.user_sales1)
+		exempt = attendance_api.checkin(
+			latitude=outside_lat,
+			longitude=outside_lng,
+			accuracy=8,
+			device_id="dev-radius",
+			uuid=str(uuid.uuid4()),
+			photo=self.make_photo(self.user_sales1, "att-radius-exempt"),
+		)
+		self.assertEqual(exempt["status"], "success")
+		self.assertEqual(exempt["data"]["custom_sfa_outside_radius"], 0)
+
+	def test_offline_sync_push_photo_required_and_radius_warn(self):
+		location = self._make_location(radius=100)
+		self._make_assignment(location)
+		self._set_radius_settings("Warn")
+		frappe.set_user(self.user_sales1)
+		now_value = str(frappe.utils.now_datetime())
+		missing_uuid = str(uuid.uuid4())
+		missing_op = {
+			"op_uuid": missing_uuid,
+			"type": "attendance_checkin",
+			**sync_owner_fields(),
+			"payload": {
+				"uuid": missing_uuid,
+				"latitude": -5.15,
+				"longitude": 119.44,
+				"accuracy": 8,
+				"device_id": "dev-offline-radius",
+				"device_time": now_value,
+				"is_mock_location": 0,
+			},
+		}
+		missing = sync_api.push(operations=[missing_op])["data"]
+		self.assertEqual(missing["results"][0]["status"], "failed")
+		self.assertIn("Selfie absensi wajib diisi", missing["results"][0]["message"])
+		self.assertEqual(
+			frappe.db.count("Employee Checkin", {"employee": self.emp_sales1}), 0
+		)
+
+		photo = self.make_photo(self.user_sales1, "att-sync-radius")
+		out_uuid = str(uuid.uuid4())
+		out_op = {
+			"op_uuid": out_uuid,
+			"type": "attendance_checkin",
+			**sync_owner_fields(),
+			"payload": {
+				"uuid": out_uuid,
+				"latitude": -5.15,
+				"longitude": 119.44,
+				"accuracy": 8,
+				"device_id": "dev-offline-radius",
+				"device_time": now_value,
+				"is_mock_location": 0,
+				"photo": photo,
+			},
+		}
+		pushed = sync_api.push(operations=[out_op])["data"]
+		self.assertEqual(pushed["results"][0]["status"], "success")
+		self.assertEqual(pushed["results"][0]["data"]["custom_sfa_outside_radius"], 1)
+
+	def test_ensure_shift_assignment_preserves_hr_assignment_and_uses_default_location(self):
+		from sfa_mobile.utils import hrms as hrms_utils
+
+		location = self._make_location(radius=100)
+		hr_assignment = self._make_assignment(location)
+		frappe.set_user("Administrator")
+		name = hrms_utils.ensure_shift_assignment(
+			self.emp_sales1, company=self.company
+		)
+		self.assertEqual(name, hr_assignment)
+		assignment_doc = frappe.get_doc("Shift Assignment", hr_assignment)
+		self.assertEqual(assignment_doc.shift_location, location)
+		self.assertEqual(
+			frappe.db.count(
+				"Shift Assignment",
+				{"employee": self.emp_sales1, "docstatus": 1, "status": "Active"},
+			),
+			1,
+		)
+
+		for name in frappe.get_all(
+			"Shift Assignment",
+			filters={"employee": self.emp_sales1},
+			pluck="name",
+		):
+			doc = frappe.get_doc("Shift Assignment", name)
+			if doc.docstatus == 1:
+				doc.cancel()
+			frappe.delete_doc("Shift Assignment", name, ignore_permissions=True, force=True)
+
+		self._set_radius_settings("Block", default_location=location)
+		frappe.set_user("Administrator")
+		fallback = hrms_utils.ensure_shift_assignment(
+			self.emp_sales1, company=self.company
+		)
+		self.assertTrue(fallback)
+		self.assertEqual(
+			frappe.db.get_value("Shift Assignment", fallback, "shift_location"),
+			location,
+		)

@@ -62,7 +62,7 @@ class SFAFieldReadinessTestCase(SFATestCase):
 		doc.insert(ignore_permissions=True)
 		return access, doc.name
 
-	def _headers(self, token, device_id="device-1", app_version="1.0.0", **extra):
+	def _headers(self, token, device_id="device-1", app_version="1.1.2", **extra):
 		headers = {
 			"Authorization": f"Bearer {token}",
 			"X-SFA-Device-Id": device_id,
@@ -93,11 +93,11 @@ class SFAFieldReadinessTestCase(SFATestCase):
 
 		# Device yang sama boleh lanjut; versi aplikasi terbarui.
 		self._set_request(
-			headers=self._headers(token1, device_id="device-1", app_version="1.0.1")
+			headers=self._headers(token1, device_id="device-1", app_version="1.1.3")
 		)
 		validate_sfa_mobile_request()
 		self.assertEqual(
-			frappe.db.get_value("SFA Device", first_binding, "app_version"), "1.0.1"
+			frappe.db.get_value("SFA Device", first_binding, "app_version"), "1.1.3"
 		)
 
 		# Perangkat kedua harus menunggu persetujuan admin.
@@ -271,7 +271,13 @@ class SFAFieldReadinessTestCase(SFATestCase):
 	def test_location_point_offline_via_sync_push(self):
 		frappe.set_user(self.user_sales1)
 		location_api.give_consent(consent_given=1, consent_version="v1")
-		attendance_api.checkin(latitude=-5.14, longitude=119.43, accuracy=8, device_id="dev-1")
+		attendance_api.checkin(
+			latitude=-5.14,
+			longitude=119.43,
+			accuracy=8,
+			device_id="dev-1",
+			photo=self.make_photo(self.user_sales1, "att-field"),
+		)
 
 		point_uuid = str(uuid.uuid4())
 		op = {

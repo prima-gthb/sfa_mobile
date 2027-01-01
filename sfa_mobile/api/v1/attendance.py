@@ -25,6 +25,9 @@ def _checkin_dict(doc):
 		"custom_sfa_is_mock_location": doc.get("custom_sfa_is_mock_location"),
 		"custom_sfa_sales_person": doc.get("custom_sfa_sales_person"),
 		"custom_sfa_uuid": doc.get("custom_sfa_uuid"),
+		"custom_sfa_photo": doc.get("custom_sfa_photo"),
+		"custom_sfa_outside_radius": cint(doc.get("custom_sfa_outside_radius")),
+		"outside_radius": cint(doc.get("custom_sfa_outside_radius")),
 		"shift": doc.get("shift"),
 		"offshift": cint(doc.get("offshift")),
 	}
@@ -82,6 +85,7 @@ def checkin(
 	is_mock_location=0,
 	gps_status=None,
 	uuid=None,
+	photo=None,
 ):
 	require_roles(FIELD_ROLES)
 	ctx = get_user_context(require_employee=True)
@@ -108,6 +112,7 @@ def checkin(
 			"custom_sfa_accuracy": accuracy,
 			"custom_sfa_is_mock_location": cint(as_bool(is_mock_location)),
 			"custom_sfa_uuid": str(uuid) if uuid else None,
+			"custom_sfa_photo": photo,
 		}
 	)
 	doc.flags.ignore_permlevel_for_fields = ["time"]
@@ -125,6 +130,7 @@ def checkout(
 	is_mock_location=0,
 	gps_status=None,
 	uuid=None,
+	photo=None,
 ):
 	require_roles(FIELD_ROLES)
 	ctx = get_user_context(require_employee=True)
@@ -151,6 +157,7 @@ def checkout(
 			"custom_sfa_accuracy": accuracy,
 			"custom_sfa_is_mock_location": cint(as_bool(is_mock_location)),
 			"custom_sfa_uuid": str(uuid) if uuid else None,
+			"custom_sfa_photo": photo,
 		}
 	)
 	doc.flags.ignore_permlevel_for_fields = ["time"]
@@ -177,6 +184,8 @@ def history(limit=30):
 			"custom_sfa_accuracy",
 			"custom_sfa_is_mock_location",
 			"custom_sfa_uuid",
+			"custom_sfa_photo",
+			"custom_sfa_outside_radius",
 		],
 		order_by="time desc",
 		limit=limit,

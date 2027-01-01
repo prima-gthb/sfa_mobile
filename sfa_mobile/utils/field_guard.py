@@ -12,6 +12,7 @@ PHOTO_USAGE_FIELDS = {
 	"Outlet Request": ("photo", "photo_inside"),
 	"Geo Tag Request": ("photo",),
 	"Store Visit": ("checkin_photo", "checkout_photo"),
+	"Employee Checkin": ("custom_sfa_photo",),
 }
 CUSTOMER_PHOTO_FIELDS = ("image", "custom_sfa_photo_inside")
 

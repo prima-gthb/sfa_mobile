@@ -549,6 +549,7 @@ class SFAStage6MonitoringTestCase(SFATestCase):
 			accuracy=8,
 			device_id="s6-dev",
 			uuid=str(uuid.uuid4()),
+			photo=self.make_photo(self.user_sales1, "s6-att-in"),
 		)["data"]
 		self.assertEqual(checkin["shift"], hrms_utils.FIELD_SHIFT_NAME)
 		self.assertEqual(checkin["offshift"], 0)
@@ -561,6 +562,7 @@ class SFAStage6MonitoringTestCase(SFATestCase):
 			accuracy=8,
 			device_id="s6-dev",
 			uuid=str(uuid.uuid4()),
+			photo=self.make_photo(self.user_sales1, "s6-att-out"),
 		)
 
 	def test_expense_claim_offline_idempotent_and_desk_approval(self):

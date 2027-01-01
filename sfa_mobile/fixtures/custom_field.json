@@ -465,7 +465,7 @@
   "module": "SFA Mobile",
   "options": "Sales Person",
   "no_copy": 1
- } ,
+ },
  {
   "doctype": "Custom Field",
   "name": "Sales Invoice-custom_sfa_canvass_payment_type",
@@ -551,5 +551,38 @@
   "module": "SFA Mobile",
   "read_only": 1,
   "no_copy": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Employee Checkin-custom_sfa_photo",
+  "dt": "Employee Checkin",
+  "fieldname": "custom_sfa_photo",
+  "label": "SFA Photo",
+  "fieldtype": "Attach Image",
+  "insert_after": "custom_sfa_uuid",
+  "module": "SFA Mobile",
+  "no_copy": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Employee Checkin-custom_sfa_outside_radius",
+  "dt": "Employee Checkin",
+  "fieldname": "custom_sfa_outside_radius",
+  "label": "SFA Outside Radius",
+  "fieldtype": "Check",
+  "insert_after": "custom_sfa_photo",
+  "module": "SFA Mobile",
+  "read_only": 1,
+  "no_copy": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Employee-custom_sfa_allow_outside_radius",
+  "dt": "Employee",
+  "fieldname": "custom_sfa_allow_outside_radius",
+  "label": "SFA Allow Attendance Outside Radius",
+  "fieldtype": "Check",
+  "insert_after": "employee_name",
+  "module": "SFA Mobile"
  }
 ]

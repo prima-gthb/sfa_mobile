@@ -1654,3 +1654,114 @@ Semua aksi memakai ulang endpoint dan validasi yang sudah ada; tidak ada DocType
   yang perlu dihapus.
 - Data: tidak ada migration data. Dokumen yang sudah direview tetap menyimpan `reviewed_by`,
   `reviewed_at`, `review_notes`, dan status hasil API. Pemeriksaan mismatch hanya read-only.
+
+## Radius dan selfie absensi (Tahap 1)
+
+Aturan absensi kini memakai Shift Location/Shift Assignment HRMS, validasi radius, dan selfie privat.
+Tidak ada DocType baru; core Frappe/ERPNext/HRMS tidak diubah.
+
+### Perubahan
+
+- **HRMS Shift Location/Shift Assignment**
+  - `utils/hrms.py`: `resolve_attendance_shift_location(employee, at_time)` membaca `Shift
+    Assignment` aktif submitted milik karyawan (mengutamakan yang memiliki `shift_location`).
+    Bila tidak ada, fallback ke setting `SFA Settings.attendance_default_shift_location`.
+  - `ensure_shift_assignment` tetap mengembalikan assignment HR yang sudah aktif tanpa menimpa
+    atau mengubahnya. Assignment fallback `SFA Field` yang dibuat otomatis mengisi
+    `shift_location` dari setting default bila tersedia.
+  - `Employee.custom_sfa_allow_outside_radius` (Check) memberi pengecualian per karyawan.
+- **Validasi radius**
+  - `utils/attendance.py`: `evaluate_attendance_radius` menghitung jarak haversine ke
+    `Shift Location` (radius > 0 dan koordinat valid). Karyawan dengan pengecualian tidak dicek.
+  - `SFA Settings.attendance_radius_action` (`Block` default atau `Warn`):
+    - `Block`: absensi di luar radius ditolak `ValidationError` dengan jarak dan radius aktual.
+    - `Warn`: absensi tetap tersimpan dan `Employee Checkin.custom_sfa_outside_radius` diisi `1`.
+  - Validasi dijalankan di `events.employee_checkin_before_insert` sehingga berlaku untuk
+    `attendance.checkin`/`attendance.checkout`, `sync.push`, REST/Desk untuk role SFA, baik
+    absen masuk maupun pulang.
+  - Catatan HRMS: validasi radius bawaan HRMS hanya berjalan bila
+    `HR Settings.allow_geolocation_tracking` aktif dan hanya mode Block. Validasi SFA membaca
+    data HRMS yang sama untuk mendukung mode Warn dan pengecualian per karyawan; jangan aktifkan
+    `allow_geolocation_tracking` bersamaan dengan mode Warn.
+- **Selfie privat**
+  - `api/v1/attendance.py`: `checkin`/`checkout` menerima parameter `photo`; respons menyertakan
+    `custom_sfa_photo`, `custom_sfa_outside_radius`, dan `outside_radius`; `history` memuat field
+    foto dan flag radius.
+  - `events.employee_checkin_before_insert` memanggil `validate_photo(..., required=True,
+    label="Selfie absensi")`: wajib `/private/files/`, File privat, milik user, belum terpakai,
+    dan belum dilampirkan ke dokumen lain.
+  - `utils/field_guard.py`: `PHOTO_USAGE_FIELDS` menambahkan Employee Checkin `custom_sfa_photo`
+    sehingga foto tidak dapat dipakai ulang.
+- **Custom field baru**
+  - `Employee Checkin.custom_sfa_photo` (Attach Image) — HRMS Employee Checkin tidak memiliki
+    field foto/selfie.
+  - `Employee Checkin.custom_sfa_outside_radius` (Check, read-only) — merekam hasil mode Warn;
+    HRMS hanya punya error block tanpa status peringatan.
+  - `Employee.custom_sfa_allow_outside_radius` (Check) — pengecualian radius per karyawan;
+    HRMS tidak menyediakan field pengecualian per karyawan.
+- **Setting dan versi**
+  - `SFA Settings`: `attendance_radius_action` (`Block\nWarn`, default `Block`) dan
+    `attendance_default_shift_location` (Link `Shift Location`), keduanya diekspos di
+    `auth.app_config` lewat `SAFE_SETTINGS_FIELDS`.
+  - `min_app_version` default baru `1.1.2`; `ensure_settings` saat migrate mengubah nilai lama
+    `1.0.0` menjadi `1.1.2`. Aplikasi lama mendapat pesan penolakan versi yang jelas dari
+    `validate_sfa_mobile_request`.
+
+### File berubah
+
+- Diubah: `sfa_mobile/utils/hrms.py`, `sfa_mobile/utils/attendance.py`,
+  `sfa_mobile/utils/field_guard.py`, `sfa_mobile/events.py`,
+  `sfa_mobile/api/v1/attendance.py`, `sfa_mobile/api/v1/common.py`, `sfa_mobile/setup.py`,
+  `sfa_mobile/sfa_mobile/doctype/sfa_settings/sfa_settings.json`,
+  `sfa_mobile/fixtures/custom_field.json`,
+  `sfa_mobile/tests/test_attendance_location_sync.py`,
+  `sfa_mobile/tests/test_field_readiness.py`, `sfa_mobile/tests/test_stage6_monitoring.py`.
+
+### Test positif dan negatif
+
+`sfa_mobile/tests/test_attendance_location_sync.py` (11 test lulus di `dev-bench` site
+`site1.localhost`, sekitar 50 detik pada run terakhir):
+- Positif: check-in/check-out dengan selfie privat valid berhasil; radius dalam lokasi berhasil;
+  mode `Warn` di luar radius berhasil dengan `custom_sfa_outside_radius=1` untuk check-in dan
+  check-out; karyawan dengan `custom_sfa_allow_outside_radius=1` lolos mode Block; `sync.push`
+  offline dengan foto dan radius Warn berhasil; assignment HR dengan `shift_location` tidak
+  tertimpa dan assignment fallback memakai default Shift Location.
+- Negatif: tanpa selfie ditolak dengan pesan `Selfie absensi wajib diisi.`; file publik ditolak;
+  file milik user lain ditolak `PermissionError`; file yang sudah dipakai ditolak; radius Block
+  menolak check-in dan check-out di luar radius; `sync.push` tanpa foto gagal dengan jumlah
+  Employee Checkin tetap 0.
+
+`sfa_mobile/tests/test_field_readiness.py` (7 test lulus, 16,865 detik) setelah header uji
+memakai versi `1.1.2`; penolakan versi lama tetap diuji dengan `min_app_version=1.2.0`.
+
+Validasi Flutter (lihat README Flutter): `flutter analyze` bersih dan **160 test
+Flutter lulus** (`flutter test`). Regresi penuh backend: **123 test dijalankan, 119 lulus**, 4
+kegagalan/error baseline yang sama dengan Tahap 0–4 (`test_supervision_summary_metrics`,
+`test_employee_checkin_permissions`, `setUpClass test_stage6_monitoring`,
+`setUpClass test_stage4_antifraud`); tidak ada kegagalan baru.
+
+### `bench migrate`
+
+1. Backup site: `bench --site <site> backup --with-files`.
+2. Deploy kode lalu `bench --site <site> migrate` (memuat 3 custom field baru, 2 field setting
+   baru, default `min_app_version=1.1.2`, dan `ensure_settings` memperbarui versi minimum lama
+   `1.0.0`). Di `dev-bench` site `site1.localhost` migrate selesai exit 0.
+3. `bench --site <site> clear-cache`, restart web/worker/RQ.
+4. Konfigurasi HR: buat `Shift Location` berisi koordinat dan `checkin_radius`, lalu tugaskan ke
+   karyawan lewat `Shift Assignment` (atau isi `attendance_default_shift_location`). Atur
+   `attendance_radius_action` ke `Block`/`Warn`; centang `Employee.custom_sfa_allow_outside_radius`
+   hanya untuk sales lapangan yang dikecualikan.
+5. Verifikasi: form Employee Checkin menampilkan field foto/outside radius; Employee menampilkan
+   field pengecualian; `auth.app_config` memuat setting baru; absen tanpa foto ditolak, di luar
+   radius mengikuti Block/Warn.
+
+### Rollback
+
+- Kode: revert perubahan Tahap 1 lalu `bench --site <site> migrate`. Custom field/kolom baru
+  boleh dibiarkan (kode lama mengabaikannya), atau restore backup site bila ingin bersih total.
+  Kembalikan `SFA Settings.min_app_version` ke versi sebelumnya bila aplikasi lama harus tetap
+  dapat digunakan.
+- Data: Employee Checkin yang sudah tercatat menyimpan foto/flag radius; jangan hapus. Antrean
+  offline lama yang belum memiliki foto tidak dihapus; saat dikirim akan gagal dengan pesan
+  `Selfie absensi wajib diisi.` dan tetap dapat di-retry/review setelah aplikasi diperbarui.
+  Antrean baru menyimpan `photoBytes` di outbox dan foto diunggah sebelum absensi dikirim.
