@@ -38,7 +38,7 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Action Type",
-   "options": "Discard\nUse Server",
+   "options": "Discard\nUse Server\nReview",
    "reqd": 1
   },
   {

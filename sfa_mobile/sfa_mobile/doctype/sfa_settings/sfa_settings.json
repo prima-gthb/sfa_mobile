@@ -50,6 +50,7 @@
   "section_sales",
   "credit_limit_action",
   "overdue_invoice_action",
+  "canvass_cash_exempt_from_credit",
   "split_invoice_window_hours",
   "split_invoice_threshold_amount",
   "stock_count_interval_days",
@@ -310,6 +311,13 @@
    "description": "Blokir atau hanya beri peringatan bila customer masih memiliki Sales Invoice overdue."
   },
   {
+   "fieldname": "canvass_cash_exempt_from_credit",
+   "fieldtype": "Check",
+   "label": "Exempt Paid Cash Canvass from Credit Rules",
+   "default": "0",
+   "description": "Bila aktif, invoice canvass bertipe Tunai tidak dikenai limit, overdue, dan pisah nota; server tetap mewajibkan pelunasan tunai tercatat lewat Payment Entry submitted sebelum sesi ditutup."
+  },
+  {
    "fieldname": "split_invoice_window_hours",
    "fieldtype": "Int",
    "label": "Split Invoice Window (hours)",
@@ -373,7 +381,7 @@
   }
  ],
  "links": [],
- "modified": "2026-12-30 02:10:00.000000",
+ "modified": "2027-01-01 09:30:00.000000",
  "modified_by": "Administrator",
  "module": "SFA Mobile",
  "name": "SFA Settings",

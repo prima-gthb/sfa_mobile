@@ -1352,3 +1352,116 @@ Tahap 0–2 (`test_supervision_summary_metrics`, `test_employee_checkin_permissi
 - Antrean offline di HP yang tertahan `Perlu Review` karena `payment_exceeds_available` tetap
   aman di perangkat. Setelah rollback server lama menerima ulang pembayaran tersebut; jangan
   hapus antrean sebelum dipastikan tidak akan dipakai.
+
+## Tahap 4 (baru) — kredit canvass, penerimaan tunai, dan review supervisor
+
+Custom field baru pada `Sales Invoice` (module `SFA Mobile`):
+- `custom_sfa_canvass_payment_type` (`Cash`/`Credit`) diperlukan karena ERPNext tidak punya
+  penanda standar kredit vs tunai pada Sales Invoice; `due_date` saja tidak cukup untuk membedakan
+  kredit jatuh tempo hari yang sama dan penjualan tunai.
+- `custom_sfa_credit_flag`, `custom_sfa_split_invoice_flag`,
+  `custom_sfa_split_invoice_total`, `custom_sfa_split_invoice_count`,
+  `custom_sfa_requires_escalation`, `custom_sfa_escalation_reason` menyalin penanda risiko yang
+  sudah dipakai Sales Order agar invoice canvass kredit dapat dilihat dan ditindaklanjuti
+  supervisor di Desk tanpa DocType baru.
+
+Setting baru `SFA Settings.canvass_cash_exempt_from_credit` (default 0):
+- Bila aktif, Sales Invoice yang **sudah lunas tunai** dikecualikan dari perhitungan gabungan
+  pisah nota. Server memverifikasi sendiri: `outstanding_amount <= 0.005`, ada alokasi Payment
+  Entry `docstatus=1`, `payment_type=Receive`, party Customer, dengan Mode of Payment bertipe
+  `Cash` (atau bernama `Cash`), dan total alokasi tunai >= grand total invoice. Label `Cash` dari
+  HP saja tidak cukup; draft Payment Entry atau pembayaran non-tunai tidak dihitung.
+- Invoice bertipe `Cash` yang belum lunas tetap mengikuti aturan kredit biasa. Pada transisi
+  `Canvass Session` ke `Closed`/`Reconciled` (controller, baik lewat API maupun jalur server),
+  server menolak bila masih ada invoice `Cash` yang belum diselesaikan dengan Payment Entry tunai
+  submitted. Karena Payment Entry canvass baru hanya boleh dibuat saat sesi Open, uang tunai
+  harus tercatat sebelum sesi ditutup.
+
+Aturan invoice canvass kredit (`sfa_mobile/utils/canvass_credit.py`, hook
+`Sales Invoice.validate` di `events.py`, juga dipanggil API/sync/REST/Desk):
+- `canvass.invoice` menerima `payment_type` (`Credit` default, `Cash`; alias `kredit`/`tunai`).
+  Tipe pembayaran menjadi bagian signature idempotensi UUID.
+- Jatuh tempo dihitung server memakai mekanisme standar ERPNext: untuk `Credit`, template
+  `Customer.payment_terms` dipasang sebagai `payment_terms_template` sehingga ERPNext menghitung
+  `due_date` dari Payment Terms Template; tanpa template, jatuh tempo = tanggal posting. Untuk
+  `Cash`, jatuh tempo = tanggal posting. Klien tidak dapat mengirim `due_date` sendiri.
+- Limit piutang memakai total setelah pajak (Tahap 2) dan `get_credit_status`; karena invoice
+  canvass langsung disubmit oleh Canvasser (bukan credit controller), limit terlampaui selalu
+  ditolak sebelum insert dengan `CanvassCreditError.error_code = canvass_credit_blocked`, sejalan
+  dengan pemeriksaan kredit standar ERPNext pada Sales Invoice. Overdue mengikuti
+  `overdue_invoice_action` (Block menolak dengan error yang sama; Warn memberi flag eskalasi).
+- Pisah nota menghitung gabungan Sales Order dan Sales Invoice customer/perusahaan yang sama
+  dalam `split_invoice_window_hours` (exclude dokumen saat ini, retur, Ditolak, draft/submitted
+  yang relevan, dan invoice tunai lunas bila setting aktif). Invoice yang tertaut ke Sales Order
+  yang sudah dihitung tidak dihitung dua kali. Bila ditandai, invoice menyimpan jumlah dokumen,
+  total gabungan, dan alasan `split_invoice`.
+
+Nota offline yang ditolak:
+- `sync.push` yang gagal untuk `canvass_invoice`/`canvass_return` membuat/menyimpan satu
+  `Queue Action Log` dengan `action_type = Review` (deterministik dari tipe+UUID, idempoten),
+  berisi payload lokal, alasan penolakan, user, dan waktu; Pengaturan setelah migrate menambah
+  Notification dan Assignment Rule ke role Sales Manager untuk log `Review`.
+- Flutter menandai entri outbox `canvass_invoice`/`canvass_return` yang mendapat status failed
+  menjadi `review` (Perlu Review), menyimpan payload lokal, menghentikan retry otomatis, dan
+  tidak menghapus entri. Pengguna tetap dapat **Kirim Ulang** manual.
+
+### File berubah
+
+- Baru: `sfa_mobile/utils/canvass_credit.py`.
+- Diubah: `sfa_mobile/api/v1/canvass.py`, `sfa_mobile/api/v1/sync.py`,
+  `sfa_mobile/api/v1/common.py`, `sfa_mobile/utils/order_guard.py`,
+  `sfa_mobile/utils/canvass.py`, `sfa_mobile/utils/queue_actions.py`,
+  `sfa_mobile/events.py`, `sfa_mobile/setup.py`, `sfa_mobile/utils/monitoring_setup.py`,
+  `sfa_mobile/fixtures/custom_field.json`,
+  `sfa_mobile/sfa_mobile/doctype/sfa_settings/sfa_settings.json`,
+  `sfa_mobile/sfa_mobile/doctype/queue_action_log/queue_action_log.json`,
+  `sfa_mobile/sfa_mobile/doctype/canvass_session/canvass_session.py`,
+  `sfa_mobile/tests/test_canvass.py`.
+
+### Test positif dan negatif
+
+`sfa_mobile/tests/test_canvass.py` (14 test lulus di `dev-bench` site `site1.localhost`,
+52,451 detik):
+- Positif jatuh tempo: customer dengan Payment Terms Template 30 hari, invoice canvass kredit
+  qty 2 × 10.000 → `due_date` = tanggal posting + 30 hari; `payment_type=Credit`, flag risiko 0.
+- Negatif limit: customer limit 15.000, invoice kredit 20.000, `credit_limit_action=Block` →
+  `CanvassCreditError` dengan `error_code=canvass_credit_blocked`, pesan `Limit piutang canvass`,
+  0 Sales Invoice tersimpan, stok gudang kendaraan tidak berubah.
+- Positif/negatif tunai: invoice `Cash` 20.000 berhasil dibuat dengan jatuh tempo hari posting,
+  tetapi `session_close` ditolak sebelum ada Payment Entry tunai submitted; setelah draft
+  Payment Entry dibuat, close tetap ditolak; setelah `Accounts User` submit Payment Entry,
+  close berhasil dengan `cash_expected` 20.000 dan outstanding faktur 0.
+- Positif setting pengecualian tunai lunas: dengan threshold pisah nota 25.000 dan invoice tunai
+  20.000 yang sudah lunas, invoice kredit berikutnya 20.000 ditandai pisah nota
+  (count 2, total 40.000) saat setting 0, dan tidak ditandai saat setting 1.
+- Positif gabungan SO + SI: Sales Order 30.000 (draft) → invoice canvass kredit pertama 10.000
+  tidak ditandai; invoice kedua 20.000 ditandai karena gabungan 60.000 melewati ambang 50.000,
+  dengan `count=3`, `total=60.000`, `requires_escalation=1`, alasan berisi `split_invoice`.
+- Negatif offline ditolak: `sync.push` invoice canvass kredit 20.000 melebihi limit 15.000 →
+  hasil `failed`, `error_code=canvass_credit_blocked`, 0 Sales Invoice, 1 `Queue Action Log`
+  `Review` berisi payload lokal dan alasan; replay operasi yang sama tetap 1 log (idempoten).
+
+Regresi penuh backend: **115 test dijalankan, 111 lulus**, 4 kegagalan/error baseline yang sama
+dengan Tahap 0–3 (`test_supervision_summary_metrics`, `test_employee_checkin_permissions`,
+`setUpClass test_stage6_monitoring`, `setUpClass test_stage4_antifraud`). `test_queue_actions`
+(5 test) tetap lulus dengan opsi `Review` baru.
+
+### `bench migrate`
+
+1. Backup site: `bench --site <site> backup --with-files`.
+2. Deploy kode lalu `bench --site <site> migrate` (menambah 7 custom field Sales Invoice,
+   setting `canvass_cash_exempt_from_credit`, opsi `Review` pada Queue Action Log, serta
+   Notification/Assignment Rule supervisor dari `after_migrate`). Di `dev-bench` site
+   `site1.localhost` migrate selesai exit 0.
+3. `bench --site <site> clear-cache`, restart web/worker/RQ.
+4. Verifikasi: field baru tampil di Sales Invoice, setting tampil di SFA Settings, opsi Review
+   ada di Queue Action Log, Notification/Assignment Rule aktif, dan invoice canvass kredit
+   menghitung jatuh tempo dari Payment Terms Template.
+
+### Rollback
+
+- Kode: revert perubahan Tahap 4 lalu `bench --site <site> migrate`. Custom field/opsi `Review`
+  dapat dibiarkan atau dihapus setelah backup; antrean berstatus `review` di HP tetap aman dan
+  dapat dikirim ulang manual setelah server lama terpasang.
+- Data: restore backup site sebelum migrate bila ingin menghapus field/setting/log review yang
+  sudah terlanjur dibuat. Jangan menghapus Payment Entry tunai yang sudah tercatat.

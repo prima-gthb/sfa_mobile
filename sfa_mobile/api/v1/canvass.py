@@ -7,6 +7,7 @@ from frappe.utils import add_days, cint, flt, getdate, now_datetime, nowdate
 
 from sfa_mobile.api.v1 import billing as billing_api
 from sfa_mobile.api.v1.common import get_user_context, server_time
+from sfa_mobile.utils.canvass_credit import normalize_payment_type
 from sfa_mobile.utils.canvass import (
 	INVOICE_BRIEF_FIELDS,
 	allowed_warehouse_rows,
@@ -482,6 +483,7 @@ def invoice(
 	session=None,
 	store_visit=None,
 	client_created_at=None,
+	payment_type=None,
 	tax_category=None,
 	taxes_and_charges=None,
 	taxes=None,
@@ -494,7 +496,10 @@ def invoice(
 		frappe.throw(_("customer wajib diisi."), frappe.ValidationError)
 	session_doc = _resolve_open_session(ctx, session)
 	parsed_items = parse_items(items)
-	signature = invoice_payload_signature(customer, session_doc.name, parsed_items)
+	payment_type = normalize_payment_type(payment_type)
+	signature = invoice_payload_signature(
+		customer, session_doc.name, parsed_items, payment_type=payment_type
+	)
 	existing = find_invoice_by_uuid(uuid)
 	if existing:
 		is_conflict = signature != invoice_doc_signature(existing)
@@ -526,31 +531,40 @@ def invoice(
 		session_doc.vehicle_warehouse,
 	)
 	posting_date = getdate(nowdate())
-	try:
-		doc = frappe.get_doc(
-			{
-				"doctype": "Sales Invoice",
-				"customer": customer,
-				"company": company,
-				"posting_date": posting_date,
-				"due_date": posting_date,
-				"currency": first_pricing["currency"],
-				"conversion_rate": first_pricing["conversion_rate"] or 1,
-				"selling_price_list": first_pricing["price_list"],
-				"price_list_currency": first_pricing["price_list_currency"],
-				"plc_conversion_rate": 1,
-				"update_stock": 1,
-				"set_warehouse": session_doc.vehicle_warehouse,
-				"ignore_pricing_rule": 0,
-				"cost_center": frappe.get_cached_value("Company", company, "cost_center"),
-				"custom_sfa_uuid": str(uuid),
-				"custom_sfa_canvass_session": session_doc.name,
-				"custom_sfa_store_visit": visit_name,
-				"custom_sfa_client_created_at": parse_client_datetime(client_created_at) or now_datetime(),
-				"sales_team": [sales_team_row(ctx["sales_person"])],
-				"items": rows,
-			}
+	payload = {
+		"doctype": "Sales Invoice",
+		"customer": customer,
+		"company": company,
+		"posting_date": posting_date,
+		"due_date": posting_date,
+		"currency": first_pricing["currency"],
+		"conversion_rate": first_pricing["conversion_rate"] or 1,
+		"selling_price_list": first_pricing["price_list"],
+		"price_list_currency": first_pricing["price_list_currency"],
+		"plc_conversion_rate": 1,
+		"update_stock": 1,
+		"set_warehouse": session_doc.vehicle_warehouse,
+		"ignore_pricing_rule": 0,
+		"cost_center": frappe.get_cached_value("Company", company, "cost_center"),
+		"custom_sfa_uuid": str(uuid),
+		"custom_sfa_canvass_session": session_doc.name,
+		"custom_sfa_canvass_payment_type": payment_type,
+		"custom_sfa_store_visit": visit_name,
+		"custom_sfa_client_created_at": parse_client_datetime(client_created_at) or now_datetime(),
+		"sales_team": [sales_team_row(ctx["sales_person"])],
+		"items": rows,
+	}
+	if payment_type == "Credit":
+		payment_terms = (
+			customer_doc.get("payment_terms")
+			if customer_doc.meta.has_field("payment_terms")
+			else None
 		)
+		if payment_terms and frappe.db.exists("Payment Terms Template", payment_terms):
+			payload["payment_terms_template"] = payment_terms
+			payload.pop("due_date", None)
+	try:
+		doc = frappe.get_doc(payload)
 		apply_sales_taxes_to_document(
 			doc, customer_doc=customer_doc, company=company, posting_date=posting_date
 		)
@@ -742,6 +756,8 @@ def create_return(
 				"cost_center": frappe.get_cached_value("Company", company, "cost_center"),
 				"custom_sfa_uuid": str(uuid),
 				"custom_sfa_canvass_session": session_doc.name,
+				"custom_sfa_canvass_payment_type": original.get("custom_sfa_canvass_payment_type")
+				or "Credit",
 				"custom_sfa_client_created_at": parse_client_datetime(client_created_at) or now_datetime(),
 				"sales_team": [sales_team_row(ctx["sales_person"])],
 				"items": return_rows,

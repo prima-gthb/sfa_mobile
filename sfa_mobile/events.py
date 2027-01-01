@@ -63,8 +63,10 @@ def sales_invoice_before_validate(doc, method=None):
 
 def sales_invoice_validate(doc, method=None):
 	from sfa_mobile.utils.canvass import validate_canvass_sales_invoice
+	from sfa_mobile.utils.canvass_credit import apply_canvass_credit_guard
 
 	validate_canvass_sales_invoice(doc, method=method)
+	apply_canvass_credit_guard(doc)
 	_guard_stock_role_sales_invoice(doc)
 	_guard_manager_sales_invoice(doc)
 

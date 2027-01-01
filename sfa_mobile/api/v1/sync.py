@@ -1,4 +1,5 @@
 import json
+import uuid as uuidlib
 
 import frappe
 from frappe import _
@@ -302,6 +303,38 @@ def _error_message(exc):
 	return message.split("\n")[0].strip()[:500]
 
 
+def _record_rejected_canvass_review(operation, message):
+	if operation.get("type") not in (
+		"canvass_invoice",
+		"canvass.invoice",
+		"canvass_return",
+		"canvass.return",
+		"canvass.create_return",
+	):
+		return
+	op_uuid = str(operation.get("op_uuid") or "").strip()
+	if not op_uuid:
+		return
+	try:
+		action_uuid = str(
+			uuidlib.uuid5(uuidlib.NAMESPACE_URL, f"sfa-review:{operation.get('type')}:{op_uuid}")
+		)
+		record_action(
+			{
+				"action_uuid": action_uuid,
+				"action": "review",
+				"op_type": operation.get("type"),
+				"op_uuid": op_uuid,
+				"reason": message
+				or _("Nota canvass offline ditolak server; perlu review supervisor."),
+				"local_value": operation.get("payload") or {},
+				"acted_at": now_datetime(),
+			}
+		)
+	except Exception:
+		frappe.clear_messages()
+
+
 def _validate_operation_owner(operation, current_user):
 	if not operation.get("owner_user") or not operation.get("owner_server"):
 		return _("Antrean harus memiliki owner_user dan owner_server.")
@@ -350,6 +383,8 @@ def push(operations=None, sync_uuid=None):
 			frappe.db.release_savepoint(savepoint)
 		if status not in ("success", "exists", "conflict"):
 			status = "failed"
+		if status == "failed":
+			_record_rejected_canvass_review(operation, message)
 		summary[status] = summary.get(status, 0) + 1
 		result_row = {
 			"op_uuid": operation["op_uuid"],

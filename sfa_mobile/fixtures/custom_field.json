@@ -465,5 +465,91 @@
   "module": "SFA Mobile",
   "options": "Sales Person",
   "no_copy": 1
+ } ,
+ {
+  "doctype": "Custom Field",
+  "name": "Sales Invoice-custom_sfa_canvass_payment_type",
+  "dt": "Sales Invoice",
+  "fieldname": "custom_sfa_canvass_payment_type",
+  "label": "SFA Canvass Payment Type",
+  "fieldtype": "Select",
+  "options": "Cash\nCredit",
+  "default": "Credit",
+  "insert_after": "custom_sfa_canvass_session",
+  "module": "SFA Mobile",
+  "no_copy": 1,
+  "read_only": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Sales Invoice-custom_sfa_credit_flag",
+  "dt": "Sales Invoice",
+  "fieldname": "custom_sfa_credit_flag",
+  "label": "SFA Credit Flag",
+  "fieldtype": "Check",
+  "insert_after": "custom_sfa_canvass_payment_type",
+  "module": "SFA Mobile",
+  "read_only": 1,
+  "no_copy": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Sales Invoice-custom_sfa_split_invoice_flag",
+  "dt": "Sales Invoice",
+  "fieldname": "custom_sfa_split_invoice_flag",
+  "label": "SFA Split Invoice Flag",
+  "fieldtype": "Check",
+  "insert_after": "custom_sfa_credit_flag",
+  "module": "SFA Mobile",
+  "read_only": 1,
+  "no_copy": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Sales Invoice-custom_sfa_split_invoice_total",
+  "dt": "Sales Invoice",
+  "fieldname": "custom_sfa_split_invoice_total",
+  "label": "SFA Split Invoice Total",
+  "fieldtype": "Currency",
+  "insert_after": "custom_sfa_split_invoice_flag",
+  "module": "SFA Mobile",
+  "read_only": 1,
+  "no_copy": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Sales Invoice-custom_sfa_split_invoice_count",
+  "dt": "Sales Invoice",
+  "fieldname": "custom_sfa_split_invoice_count",
+  "label": "SFA Split Invoice Count",
+  "fieldtype": "Int",
+  "insert_after": "custom_sfa_split_invoice_total",
+  "module": "SFA Mobile",
+  "read_only": 1,
+  "no_copy": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Sales Invoice-custom_sfa_requires_escalation",
+  "dt": "Sales Invoice",
+  "fieldname": "custom_sfa_requires_escalation",
+  "label": "SFA Requires Escalation",
+  "fieldtype": "Check",
+  "insert_after": "custom_sfa_split_invoice_count",
+  "module": "SFA Mobile",
+  "read_only": 1,
+  "no_copy": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Sales Invoice-custom_sfa_escalation_reason",
+  "dt": "Sales Invoice",
+  "fieldname": "custom_sfa_escalation_reason",
+  "label": "SFA Escalation Reason",
+  "fieldtype": "Small Text",
+  "insert_after": "custom_sfa_requires_escalation",
+  "module": "SFA Mobile",
+  "read_only": 1,
+  "no_copy": 1
  }
 ]

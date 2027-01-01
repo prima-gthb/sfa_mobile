@@ -69,6 +69,13 @@ INVOICE_BRIEF_FIELDS = [
 	"set_warehouse",
 	"custom_sfa_uuid",
 	"custom_sfa_canvass_session",
+	"custom_sfa_canvass_payment_type",
+	"custom_sfa_credit_flag",
+	"custom_sfa_split_invoice_flag",
+	"custom_sfa_split_invoice_total",
+	"custom_sfa_split_invoice_count",
+	"custom_sfa_requires_escalation",
+	"custom_sfa_escalation_reason",
 	"custom_sfa_store_visit",
 	"workflow_state",
 	"creation",
@@ -692,7 +699,7 @@ def build_invoice_rows(parsed_items, customer_doc, customer, company, vehicle_wa
 	return rows, first_pricing
 
 
-def invoice_payload_signature(customer, session_name, parsed_items):
+def invoice_payload_signature(customer, session_name, parsed_items, payment_type="Credit"):
 	rows = []
 	for row in parsed_items:
 		uom = row["uom"] or frappe.db.get_value("Item", row["item_code"], "sales_uom")
@@ -700,7 +707,12 @@ def invoice_payload_signature(customer, session_name, parsed_items):
 			uom = frappe.db.get_value("Item", row["item_code"], "stock_uom")
 		rows.append((row["item_code"], round(flt(row["qty"]), 6), uom or ""))
 	rows.sort()
-	return {"customer": customer, "session": session_name, "items": rows}
+	return {
+		"customer": customer,
+		"session": session_name,
+		"payment_type": payment_type or "Credit",
+		"items": rows,
+	}
 
 
 def invoice_doc_signature(doc):
@@ -713,6 +725,7 @@ def invoice_doc_signature(doc):
 	return {
 		"customer": doc.customer,
 		"session": doc.custom_sfa_canvass_session,
+		"payment_type": doc.get("custom_sfa_canvass_payment_type") or "Credit",
 		"items": rows,
 	}
 

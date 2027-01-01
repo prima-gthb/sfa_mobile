@@ -8,6 +8,7 @@ from sfa_mobile.utils.dates import parse_client_datetime
 
 ACTION_DISCARD = "Discard"
 ACTION_USE_SERVER = "Use Server"
+ACTION_REVIEW = "Review"
 DISCARDABLE_OP_TYPES = ("sales_order", "sales_order_update")
 MONEY_OP_TYPES = (
 	"payment_entry_draft",
@@ -22,6 +23,9 @@ ACTION_ALIASES = {
 	"use server": ACTION_USE_SERVER,
 	"use_server": ACTION_USE_SERVER,
 	"gunakan data server": ACTION_USE_SERVER,
+	"review": ACTION_REVIEW,
+	"perlu review": ACTION_REVIEW,
+	"need_review": ACTION_REVIEW,
 }
 MAX_VALUE_LENGTH = 200000
 MAX_REASON_LENGTH = 500
@@ -29,7 +33,7 @@ MAX_REASON_LENGTH = 500
 
 def normalize_action_type(value):
 	raw = str(value or "").strip()
-	if raw in (ACTION_DISCARD, ACTION_USE_SERVER):
+	if raw in (ACTION_DISCARD, ACTION_USE_SERVER, ACTION_REVIEW):
 		return raw
 	return ACTION_ALIASES.get(raw.lower())
 

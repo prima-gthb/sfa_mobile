@@ -62,6 +62,98 @@ def _recent_other_orders(doc, window_hours):
 	return result
 
 
+def _recent_other_invoices(doc, window_hours, settings=None):
+	fields = existing_fields(
+		"Sales Invoice",
+		[
+			"name",
+			"docstatus",
+			"status",
+			"workflow_state",
+			"grand_total",
+			"base_grand_total",
+			"outstanding_amount",
+			"is_return",
+			"creation",
+		],
+	)
+	start = add_to_date(now_datetime(), hours=-max(cint(window_hours) or 24, 1))
+	filters = {
+		"customer": doc.customer,
+		"company": doc.company,
+		"docstatus": ["in", [0, 1]],
+		"is_return": 0,
+		"creation": [">=", start],
+	}
+	if doc.doctype == "Sales Invoice" and doc.get("name"):
+		filters["name"] = ["!=", doc.name]
+	rows = frappe.get_all(
+		"Sales Invoice",
+		filters=filters,
+		fields=fields,
+		order_by="creation desc",
+		limit=100,
+	)
+	exempt_paid_cash = bool(
+		cint((settings or {}).get("canvass_cash_exempt_from_credit"))
+	)
+	result = []
+	for row in rows:
+		if row.get("workflow_state") == "Ditolak":
+			continue
+		if exempt_paid_cash and _invoice_settled_in_cash(row):
+			continue
+		result.append(row)
+	return result
+
+
+def _invoice_settled_in_cash(row):
+	total = flt(row.get("base_grand_total") or row.get("grand_total"))
+	if total <= 0 or flt(row.get("outstanding_amount")) > 0.005:
+		return False
+	rows = frappe.db.sql(
+		"""
+		SELECT pr.allocated_amount, pe.mode_of_payment, mop.type AS mode_type
+		FROM `tabPayment Entry Reference` pr
+		INNER JOIN `tabPayment Entry` pe ON pe.name = pr.parent
+		LEFT JOIN `tabMode of Payment` mop ON mop.name = pe.mode_of_payment
+		WHERE pr.parenttype = 'Payment Entry'
+		  AND pr.reference_doctype = 'Sales Invoice'
+		  AND pr.reference_name = %s
+		  AND pe.docstatus = 1
+		  AND pe.payment_type = 'Receive'
+		  AND pe.party_type = 'Customer'
+		""",
+		(row.get("name"),),
+		as_dict=True,
+	)
+	cash_total = 0.0
+	for entry in rows:
+		mode_type = (entry.get("mode_type") or "").strip().lower()
+		mode_name = (entry.get("mode_of_payment") or "").strip().lower()
+		if mode_type == "cash" or mode_name == "cash":
+			cash_total += flt(entry.get("allocated_amount"))
+	return cash_total + 0.005 >= total
+
+
+def _linked_invoice_names(orders, invoices):
+	order_names = [row.get("name") for row in orders if row.get("name")]
+	invoice_names = [row.get("name") for row in invoices if row.get("name")]
+	if not order_names or not invoice_names:
+		return set()
+	rows = frappe.get_all(
+		"Sales Invoice Item",
+		filters={
+			"parent": ["in", invoice_names],
+			"parenttype": "Sales Invoice",
+			"sales_order": ["in", order_names],
+		},
+		pluck="parent",
+		limit=1000,
+	)
+	return set(rows)
+
+
 def evaluate_split_invoice(doc, credit_limit=0, settings=None):
 	settings = settings or _settings()
 	window_hours = cint(settings.get("split_invoice_window_hours")) or 24
@@ -70,15 +162,21 @@ def evaluate_split_invoice(doc, credit_limit=0, settings=None):
 		threshold = flt(credit_limit)
 	current_total = _order_total(doc)
 	others = _recent_other_orders(doc, window_hours)
+	other_invoices = _recent_other_invoices(doc, window_hours, settings=settings)
+	linked = _linked_invoice_names(others, other_invoices)
+	if linked:
+		other_invoices = [
+			row for row in other_invoices if row.get("name") not in linked
+		]
 	other_total = 0.0
 	pending_total = 0.0
-	for row in others:
+	for row in others + other_invoices:
 		total = flt(row.get("base_grand_total") or row.get("grand_total"))
 		other_total += total
 		if cint(row.get("docstatus")) == 0:
 			pending_total += total
 	combined = round(other_total + current_total, 2)
-	count = len(others) + 1
+	count = len(others) + len(other_invoices) + 1
 	flagged = count > 1 and (threshold <= 0 or combined > threshold + 0.01)
 	return {
 		"flag": flagged,
@@ -88,6 +186,9 @@ def evaluate_split_invoice(doc, credit_limit=0, settings=None):
 		"window_hours": window_hours,
 		"pending_total": round(pending_total, 2),
 		"other_orders": [row.get("name") for row in others if row.get("name")],
+		"other_invoices": [
+			row.get("name") for row in other_invoices if row.get("name")
+		],
 	}
 
 

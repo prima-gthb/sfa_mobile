@@ -36,6 +36,7 @@ SAFE_SETTINGS_FIELDS = (
 	"require_location_consent",
 	"credit_limit_action",
 	"overdue_invoice_action",
+	"canvass_cash_exempt_from_credit",
 	"split_invoice_window_hours",
 	"split_invoice_threshold_amount",
 	"stock_count_interval_days",

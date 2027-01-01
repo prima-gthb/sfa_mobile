@@ -87,6 +87,20 @@ NOTIFICATION_SPECS = (
 		),
 	},
 	{
+		"name": "SFA Notif Antrean Review Supervisor",
+		"required_fields": ("action_type", "transaction_type", "transaction_uuid"),
+		"subject": "SFA: Transaksi Offline Perlu Review Supervisor",
+		"document_type": "Queue Action Log",
+		"event": "New",
+		"condition": 'doc.action_type == "Review"',
+		"role": "Sales Manager",
+		"message": (
+			"Transaksi {{ doc.transaction_type }} **{{ doc.transaction_uuid }}** "
+			"ditolak saat sinkron dan perlu review supervisor. Alasan: "
+			"{{ doc.reason or '-' }}."
+		),
+	},
+	{
 		"name": "SFA Notif Stok Opname Menunggu Persetujuan",
 		"required_fields": ("workflow_state",),
 		"subject": "SFA: Stock Reconciliation Menunggu Persetujuan",
@@ -132,6 +146,17 @@ ASSIGNMENT_RULE_SPECS = (
 		"assign_condition": 'doc.status == "Pending"',
 		"unassign_condition": 'doc.status != "Pending"',
 		"close_condition": 'doc.status != "Pending"',
+		"roles": ("Sales Manager",),
+		"priority": 10,
+	},
+	{
+		"name": "SFA Follow-up Antrean Review",
+		"document_type": "Queue Action Log",
+		"required_fields": ("action_type", "transaction_type", "transaction_uuid"),
+		"description": "Tindak lanjut supervisor untuk transaksi offline yang ditolak sinkron.",
+		"assign_condition": 'doc.action_type == "Review"',
+		"unassign_condition": 'doc.action_type != "Review"',
+		"close_condition": 'doc.action_type != "Review"',
 		"roles": ("Sales Manager",),
 		"priority": 10,
 	},

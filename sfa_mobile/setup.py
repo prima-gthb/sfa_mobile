@@ -32,6 +32,7 @@ SETTINGS_DEFAULTS = {
 	"require_location_consent": 1,
 	"credit_limit_action": "Warn",
 	"overdue_invoice_action": "Warn",
+	"canvass_cash_exempt_from_credit": 0,
 	"split_invoice_window_hours": 24,
 	"split_invoice_threshold_amount": 0,
 	"stock_count_interval_days": 30,

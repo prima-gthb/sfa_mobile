@@ -126,6 +126,9 @@ class CanvassSession(Document):
 					frappe.throw(_("Sesi canvass milik user lain."), frappe.PermissionError)
 			if self.reconciled_by != before.reconciled_by or self.reconciled_at != before.reconciled_at:
 				frappe.throw(_("Rekonsiliasi hanya diisi melalui aksi rekonsiliasi."), frappe.ValidationError)
+			from sfa_mobile.utils.canvass_credit import ensure_cash_canvass_settled
+
+			ensure_cash_canvass_settled(self.name)
 			return
 		if before.status != "Closed" or self.status != "Reconciled":
 			frappe.throw(
@@ -150,3 +153,6 @@ class CanvassSession(Document):
 			frappe.throw(
 				_("Setoran tidak dapat diubah saat rekonsiliasi."), frappe.ValidationError
 			)
+		from sfa_mobile.utils.canvass_credit import ensure_cash_canvass_settled
+
+		ensure_cash_canvass_settled(self.name)

@@ -2,11 +2,13 @@ import uuid
 
 import frappe
 from frappe.model.workflow import apply_workflow
-from frappe.utils import flt, nowdate
+from frappe.utils import add_days, flt, getdate, nowdate
 
 from sfa_mobile.api.v1 import billing as billing_api
 from sfa_mobile.api.v1 import canvass as canvass_api
+from sfa_mobile.api.v1 import order as order_api
 from sfa_mobile.api.v1 import sync as sync_api
+from sfa_mobile.utils.canvass_credit import CanvassCreditError
 from sfa_mobile.tests.base import SFATestCase, sync_owner_fields
 
 
@@ -1213,4 +1215,251 @@ class SFACanvassTestCase(SFATestCase):
 		self.assertAlmostEqual(stock_view["items"][0]["actual_qty"], 7.0)
 		self.assertRaises(
 			frappe.PermissionError, canvass_api.vehicle_stock, warehouse=self.wh_outside
+		)
+
+	def _credit_customer(self, credit_limit=0, payment_terms=None, tag="CR"):
+		frappe.set_user("Administrator")
+		customer = self._make_customer(
+			tag, self.territory_a, self.sp_canvasser, lat=-5.1400, lng=119.4300
+		)
+		if credit_limit or payment_terms:
+			doc = frappe.get_doc("Customer", customer)
+			if credit_limit:
+				doc.append("credit_limits", {"company": self.company, "credit_limit": credit_limit})
+			if payment_terms:
+				doc.payment_terms = payment_terms
+			doc.save()
+		return customer
+
+	def _make_payment_terms_template(self, days=30):
+		frappe.set_user("Administrator")
+		unique = uuid.uuid4().hex[:8]
+		term = frappe.get_doc(
+			{
+				"doctype": "Payment Term",
+				"payment_term_name": f"_Test CV Term {unique}",
+				"invoice_portion": 100,
+				"due_date_based_on": "Day(s) after invoice date",
+				"credit_days": days,
+			}
+		).insert()
+		template = frappe.get_doc(
+			{
+				"doctype": "Payment Terms Template",
+				"template_name": f"_Test CV Template {unique}",
+				"terms": [
+					{
+						"payment_term": term.name,
+						"invoice_portion": 100,
+						"due_date_based_on": "Day(s) after invoice date",
+						"credit_days": days,
+					}
+				],
+			}
+		).insert()
+		return template.name
+
+	def _set_credit_settings(self, **values):
+		frappe.set_user("Administrator")
+		doc = frappe.get_single("SFA Settings")
+		for key, value in values.items():
+			doc.set(key, value)
+		doc.save()
+
+	def _invoice_with_type(self, session, customer, qty, payment_type):
+		frappe.set_user(self.user_canvasser)
+		return canvass_api.invoice(
+			uuid=str(uuid.uuid4()),
+			customer=customer,
+			items=[{"item_code": self.item_code, "qty": qty, "uom": "Nos"}],
+			session=session,
+			payment_type=payment_type,
+		)
+
+	def test_canvass_credit_limit_and_due_date_rules(self):
+		template = self._make_payment_terms_template(30)
+		customer = self._credit_customer(credit_limit=15000, payment_terms=template, tag="LIM")
+		self._set_credit_settings(
+			credit_limit_action="Block",
+			overdue_invoice_action="Warn",
+			canvass_cash_exempt_from_credit=0,
+			split_invoice_window_hours=24,
+			split_invoice_threshold_amount=50000,
+		)
+		session = self._open_session()
+		self._load_stock(session, qty=5)
+		vehicle_before = self._bin_qty(self.wh_vehicle)
+		uid = str(uuid.uuid4())
+		frappe.set_user(self.user_canvasser)
+		with self.assertRaises(CanvassCreditError) as blocked:
+			canvass_api.invoice(
+				uuid=uid,
+				customer=customer,
+				items=[{"item_code": self.item_code, "qty": 2, "uom": "Nos"}],
+				session=session,
+				payment_type="Credit",
+			)
+		self.assertEqual(getattr(blocked.exception, "error_code", None), "canvass_credit_blocked")
+		self.assertIn("Limit piutang canvass", str(blocked.exception))
+		frappe.set_user("Administrator")
+		self.assertFalse(frappe.db.exists("Sales Invoice", {"custom_sfa_uuid": uid}))
+		self.assertAlmostEqual(self._bin_qty(self.wh_vehicle), vehicle_before)
+
+		free_customer = self._credit_customer(payment_terms=template, tag="DUE")
+		created = self._invoice_with_type(session, free_customer, 2, "Credit")
+		self.assertEqual(created["status"], "success")
+		invoice = created["data"]["invoice"]
+		self.assertEqual(invoice["custom_sfa_canvass_payment_type"], "Credit")
+		self.assertEqual(getdate(invoice["due_date"]), getdate(add_days(self.today, 30)))
+		self.assertEqual(invoice["custom_sfa_credit_flag"], 0)
+		self.assertEqual(invoice["custom_sfa_requires_escalation"], 0)
+
+	def test_canvass_cash_requires_recorded_cash_before_close(self):
+		customer = self._credit_customer(credit_limit=25000, tag="CASH")
+		self._set_credit_settings(
+			credit_limit_action="Block",
+			overdue_invoice_action="Warn",
+			canvass_cash_exempt_from_credit=0,
+			split_invoice_window_hours=24,
+			split_invoice_threshold_amount=50000,
+		)
+		session = self._open_session(opening_cash=0)
+		self._load_stock(session, qty=5)
+		created = self._invoice_with_type(session, customer, 2, "Cash")
+		self.assertEqual(created["status"], "success")
+		invoice = created["data"]["invoice"]
+		self.assertEqual(invoice["custom_sfa_canvass_payment_type"], "Cash")
+		self.assertEqual(getdate(invoice["due_date"]), getdate(self.today))
+
+		frappe.set_user(self.user_canvasser)
+		with self.assertRaises(frappe.ValidationError) as unsettled:
+			canvass_api.session_close(name=session, deposited_amount=0, deposits=[])
+		self.assertIn("belum lunas dengan Payment Entry tunai", str(unsettled.exception))
+		self.assertIn(invoice["name"], str(unsettled.exception))
+
+		draft = self._payment(invoice["name"], amount=20000, mode="Cash")["data"]["payment"]
+		frappe.set_user(self.user_canvasser)
+		with self.assertRaises(frappe.ValidationError):
+			canvass_api.session_close(name=session, deposited_amount=20000, deposits=[])
+		self._submit_payment(draft["name"])
+		frappe.set_user(self.user_canvasser)
+		closed = canvass_api.session_close(
+			name=session,
+			deposited_amount=20000,
+			deposits=[{"mode_of_payment": "Cash", "amount": 20000, "reference_no": "CASH-CV"}],
+		)["data"]["session"]
+		self.assertEqual(closed["status"], "Closed")
+		self.assertAlmostEqual(closed["cash_expected"], 20000.0, places=2)
+		frappe.set_user("Administrator")
+		self.assertAlmostEqual(
+			flt(frappe.db.get_value("Sales Invoice", invoice["name"], "outstanding_amount")),
+			0.0,
+			places=2,
+		)
+
+	def test_canvass_paid_cash_excluded_from_split_only_when_setting_enabled(self):
+		self._set_credit_settings(
+			credit_limit_action="Warn",
+			overdue_invoice_action="Warn",
+			split_invoice_window_hours=24,
+			split_invoice_threshold_amount=25000,
+		)
+		for enabled, expect_flag in ((0, 1), (1, 0)):
+			customer = self._credit_customer(tag=f"EX{enabled}")
+			self._set_credit_settings(canvass_cash_exempt_from_credit=enabled)
+			session = self._open_session(opening_cash=0)
+			self._load_stock(session, qty=5)
+			cash_invoice = self._invoice_with_type(session, customer, 2, "Cash")["data"]["invoice"]
+			draft = self._payment(cash_invoice["name"], amount=20000, mode="Cash")["data"]["payment"]
+			self._submit_payment(draft["name"])
+			credit_invoice = self._invoice_with_type(session, customer, 2, "Credit")["data"]["invoice"]
+			self.assertEqual(
+				credit_invoice["custom_sfa_split_invoice_flag"], expect_flag
+			)
+			if expect_flag:
+				self.assertEqual(credit_invoice["custom_sfa_split_invoice_count"], 2)
+				self.assertAlmostEqual(
+					credit_invoice["custom_sfa_split_invoice_total"], 40000.0, places=2
+				)
+			frappe.set_user(self.user_canvasser)
+			canvass_api.session_close(name=session, deposited_amount=20000, deposits=[])
+
+	def test_canvass_credit_split_combined_orders_and_invoices(self):
+		self._set_credit_settings(
+			credit_limit_action="Warn",
+			overdue_invoice_action="Warn",
+			canvass_cash_exempt_from_credit=0,
+			split_invoice_window_hours=24,
+			split_invoice_threshold_amount=50000,
+		)
+		customer = self._credit_customer(tag="SPL")
+		frappe.set_user(self.user_canvasser)
+		order = order_api.create_draft(
+			uuid=str(uuid.uuid4()),
+			customer=customer,
+			items=[{"item_code": self.item_code, "qty": 3, "uom": "Nos"}],
+			warehouse=self.wh_main,
+		)
+		self.assertEqual(order["status"], "success")
+		self.assertAlmostEqual(order["data"]["order"]["grand_total"], 30000.0, places=2)
+		session = self._open_session(opening_cash=0)
+		self._load_stock(session, qty=5)
+		first = self._invoice_with_type(session, customer, 1, "Credit")["data"]["invoice"]
+		self.assertEqual(first["custom_sfa_split_invoice_flag"], 0)
+		second = self._invoice_with_type(session, customer, 2, "Credit")["data"]["invoice"]
+		self.assertEqual(second["custom_sfa_split_invoice_flag"], 1)
+		self.assertEqual(second["custom_sfa_split_invoice_count"], 3)
+		self.assertAlmostEqual(second["custom_sfa_split_invoice_total"], 60000.0, places=2)
+		self.assertEqual(second["custom_sfa_requires_escalation"], 1)
+		self.assertIn("split_invoice", second["custom_sfa_escalation_reason"])
+
+	def test_rejected_offline_canvass_invoice_logged_for_supervisor_review(self):
+		customer = self._credit_customer(credit_limit=15000, tag="OFF")
+		self._set_credit_settings(
+			credit_limit_action="Block",
+			overdue_invoice_action="Warn",
+			canvass_cash_exempt_from_credit=0,
+			split_invoice_window_hours=24,
+			split_invoice_threshold_amount=50000,
+		)
+		session = self._open_session()
+		self._load_stock(session, qty=5)
+		op_uuid = str(uuid.uuid4())
+		operation = {
+			"op_uuid": op_uuid,
+			"type": "canvass_invoice",
+			**sync_owner_fields(self.user_canvasser),
+			"payload": {
+				"uuid": op_uuid,
+				"customer": customer,
+				"session": session,
+				"payment_type": "Credit",
+				"items": [{"item_code": self.item_code, "qty": 2, "uom": "Nos"}],
+			},
+		}
+		frappe.set_user(self.user_canvasser)
+		result = sync_api.push(operations=[operation])["data"]["results"][0]
+		self.assertEqual(result["status"], "failed")
+		self.assertEqual(result.get("error_code"), "canvass_credit_blocked")
+		self.assertIn("Limit piutang canvass", result.get("message") or "")
+		frappe.set_user("Administrator")
+		self.assertFalse(frappe.db.exists("Sales Invoice", {"custom_sfa_uuid": op_uuid}))
+		logs = frappe.get_all(
+			"Queue Action Log",
+			filters={"transaction_uuid": op_uuid},
+			fields=["name", "action_type", "transaction_type", "user", "reason", "local_payload"],
+		)
+		self.assertEqual(len(logs), 1)
+		self.assertEqual(logs[0].action_type, "Review")
+		self.assertEqual(logs[0].transaction_type, "canvass_invoice")
+		self.assertEqual(logs[0].user, self.user_canvasser)
+		self.assertIn("Limit piutang canvass", logs[0].reason)
+		self.assertIn(customer, logs[0].local_payload)
+
+		frappe.set_user(self.user_canvasser)
+		replay = sync_api.push(operations=[operation])["data"]["results"][0]
+		self.assertEqual(replay["status"], "failed")
+		frappe.set_user("Administrator")
+		self.assertEqual(
+			frappe.db.count("Queue Action Log", {"transaction_uuid": op_uuid}), 1
 		)
