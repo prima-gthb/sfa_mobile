@@ -668,12 +668,15 @@ class SFAStage4GuardTestCase(SFATestCase):
 		from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
 
 		frappe.set_user("Administrator")
+		invoice_forged = self._make_invoice_doc(
+			customer, qty=1, sales_person=self.sp_sales1
+		)
 		cash_account = frappe.db.get_value(
 			"Mode of Payment Account",
 			{"parent": "Cash", "company": self.company},
 			"default_account",
 		)
-		forged = get_payment_entry("Sales Invoice", invoice2, bank_account=cash_account)
+		forged = get_payment_entry("Sales Invoice", invoice_forged, bank_account=cash_account)
 		forged.mode_of_payment = "Cash"
 		forged.reference_no = "TRX-FORGED"
 		forged.reference_date = self.today

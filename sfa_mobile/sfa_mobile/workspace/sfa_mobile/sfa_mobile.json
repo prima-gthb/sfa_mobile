@@ -16,7 +16,7 @@
    "hidden": 0,
    "is_query_report": 0,
    "label": "Laporan SFA",
-   "link_count": 5,
+   "link_count": 6,
    "onboard": 0,
    "type": "Card Break"
   },
@@ -66,6 +66,16 @@
    "label": "SFA Daily Deposit",
    "link_count": 0,
    "link_to": "SFA Daily Deposit",
+   "link_type": "Report",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 1,
+   "label": "SFA Sales TO Daily Deposit",
+   "link_count": 0,
+   "link_to": "SFA Sales TO Daily Deposit",
    "link_type": "Report",
    "onboard": 0,
    "type": "Link"
@@ -197,7 +207,7 @@
    "type": "Link"
   }
  ],
- "modified": "2027-01-01 07:55:00.000000",
+ "modified": "2027-01-01 09:05:00.000000",
  "modified_by": "Administrator",
  "module": "SFA Mobile",
  "name": "SFA Mobile",

@@ -333,6 +333,7 @@ def push(operations=None, sync_uuid=None):
 			continue
 		savepoint = f"sfa_sync_op_{idx}"
 		frappe.db.savepoint(savepoint)
+		error_code = None
 		try:
 			envelope = _run_operation(operation)
 			status = envelope.get("status") or "success"
@@ -344,20 +345,22 @@ def push(operations=None, sync_uuid=None):
 			status = "failed"
 			data = None
 			message = _error_message(exc)
+			error_code = getattr(exc, "error_code", None)
 		else:
 			frappe.db.release_savepoint(savepoint)
 		if status not in ("success", "exists", "conflict"):
 			status = "failed"
 		summary[status] = summary.get(status, 0) + 1
-		results.append(
-			{
-				"op_uuid": operation["op_uuid"],
-				"type": operation["type"],
-				"status": status,
-				"data": data,
-				"message": message,
-			}
-		)
+		result_row = {
+			"op_uuid": operation["op_uuid"],
+			"type": operation["type"],
+			"status": status,
+			"data": data,
+			"message": message,
+		}
+		if error_code:
+			result_row["error_code"] = error_code
+		results.append(result_row)
 	return success(
 		{
 			"results": results,

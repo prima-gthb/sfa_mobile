@@ -1243,3 +1243,112 @@ Aturan server:
   yang sudah sempat di-update; dokumen submitted tidak diubah oleh kode Tahap 2.
 - Antrean offline di HP tidak terpengaruh; setelah rollback server lama kembali menghitung pajak
   sesuai kode sebelumnya, dan antrean tidak perlu dihapus.
+
+## Tahap 3 (baru) — kontrol tagihan dan laporan setoran TO
+
+Tahap ini menambah satu custom field standar ERPNext dan satu Script Report:
+
+- Custom field `Account-custom_sfa_sales_person` (Link ke `Sales Person`) diperlukan karena ERPNext
+  tidak menyediakan relasi standar antara akun `Kas di Tangan` dan Sales Person. Field ini
+  ditempatkan di dokumen `Account` agar akun kas per sales dapat diidentifikasi laporan tanpa
+  DocType baru.
+- Script Report `SFA Sales TO Daily Deposit` memakai `Payment Entry` standar (bukan dokumen
+  transaksi baru): penerimaan tunai sales tercatat sebagai Payment Entry `Receive` ke akun kas
+  sales, lalu penyetoran dicatat Akuntansi sebagai Payment Entry `Internal Transfer` dari akun kas
+  sales ke bank/kas perusahaan.
+
+Aturan server:
+- Sisa yang boleh dibayar per Sales Invoice = `outstanding_amount` dikurangi total alokasi
+  `Payment Entry` draft berstatus `docstatus=0`, `Receive`, party Customer untuk faktur yang sama.
+- `sfa_mobile/utils/payment_limits.py` mengunci baris Sales Invoice dengan `SELECT ... FOR UPDATE`
+  berurutan berdasarkan nama, lalu membaca ulang outstanding dan alokasi draft dengan locking read
+  (`FOR UPDATE`). Pemeriksaan `validate_reference_limits` dijalankan di API `payment_draft`
+  (setelah kunci didapat), di `submit_payment`, dan di hook `Payment Entry.validate`
+  (`events.payment_entry_validate`) sehingga REST dan Desk ikut ditolak. Insert internal API yang
+  sudah memegang kunci memakai flag `ignore_sfa_payment_limit`.
+- Pelanggaran menghasilkan `PaymentExceedsAvailableError` dengan
+  `error_code = "payment_exceeds_available"` dan pesan berisi outstanding, menunggu konfirmasi,
+  dan sisa yang dapat dibayar. `sync.push` meneruskan `error_code` pada hasil operasi gagal.
+- Retry dengan UUID yang sama tetap mengembalikan status `exists` (atau `conflict` bila payload
+  berbeda) sebelum dan sesudah penguncian; tidak membuat Payment Entry kedua.
+- `billing.outstanding` dan `canvass.session_data` menambahkan
+  `pending_confirmation_amount` dan `available_amount` per faktur.
+- Semua mode pembayaran tunai (`Mode of Payment.type = Cash`) untuk transaksi non-canvass
+  diarahkan ke akun `Kas TO - <Sales Person>` yang dibuat otomatis di bawah group Kas perusahaan
+  dan ditandai `custom_sfa_sales_person`. Bila akun bernama sama sudah ada tetapi tidak tertaut ke
+  sales, atau ada lebih dari satu akun untuk sales yang sama, server menolak dengan jelas.
+- Laporan `SFA Sales TO Daily Deposit` (filter company, from_date, to_date, sales_person)
+  menampilkan per tanggal dan sales: saldo awal, tunai diterima, sudah disetor, belum disetor,
+  tanggal terima tertua, umur tertua (hari), dan daftar Payment Entry. Pemenggalan setoran
+  memakai FIFO dari penerimaan tertua; outstanding canvass dikecualikan karena setoran canvass
+  memakai alur rekonsiliasi sesi canvass. Hanya role Accounts User, Sales Manager, dan System
+  Manager yang boleh menjalankan laporan. Membership workspace/sidebar `SFA Mobile` ikut
+  didaftarkan.
+
+### File berubah
+
+- Baru: `sfa_mobile/utils/payment_limits.py`, `sfa_mobile/utils/sales_cash.py`,
+  `sfa_mobile/sfa_mobile/report/sfa_sales_to_daily_deposit/` (`__init__.py`, JSON report, JS
+  filter, Python report), `sfa_mobile/tests/test_payment_limits.py`.
+- Diubah: `sfa_mobile/api/v1/billing.py`, `sfa_mobile/api/v1/sync.py`, `sfa_mobile/events.py`,
+  `sfa_mobile/utils/canvass.py`, `sfa_mobile/fixtures/custom_field.json`,
+  `sfa_mobile/sfa_mobile/workspace/sfa_mobile/sfa_mobile.json`,
+  `sfa_mobile/sfa_mobile/sidebar/sfa_mobile/sfa_mobile.json`,
+  `sfa_mobile/tests/test_stage4_antifraud.py` (test nomor bukti palsu membuat faktur baru agar
+  tidak tertahan aturan batas draft baru).
+
+### Test positif dan negatif
+
+`sfa_mobile/tests/test_payment_limits.py` (4 test lulus di `dev-bench` site `site1.localhost`,
+23,816 detik saat dijalankan terpisah):
+- Positif: faktur outstanding 100.000, draft 40.000 → `pending_confirmation_amount` 40.000 dan
+  `available_amount` 60.000; retry UUID sama mengembalikan `exists` dengan Payment Entry yang
+  sama; draft 60.000 berikutnya melengkapi pending 100.000 dan sisa 0.
+- Negatif: draft 1.000 saat sisa 0 ditolak `payment_exceeds_available` (0 Payment Entry dibuat
+  untuk UUID itu); `sync.push` mengembalikan `status=failed` dan
+  `error_code=payment_exceeds_available` dengan pesan `sisa 0.0`.
+- Positif/negatif submit: draft 40.000 + draft manual 70.000 (di luar API) → submit manual
+  ditolak dan tetap `docstatus=0`; setelah dihapus, submit 40.000 sukses dan outstanding faktur
+  100.000 menjadi 60.000. Dua draft 20.000 dan 30.000 pada faktur 50.000 dapat disubmit
+  berurutan hingga outstanding 0.
+- Negatif hook Desk: Payment Entry draft 60.000 sukses, draft 50.000 berikutnya ditolak hook
+  `Payment Entry.validate` dan tidak ada baris referensi kedua.
+- Positif laporan: akun kas sales bertanda `custom_sfa_sales_person`; penerimaan 50.000
+  (2 hari lalu) dan 20.000 (hari ini), setoran Internal Transfer 30.000 (kemarin) menghitung
+  saldo awal 0, belum disetor 50.000 → 20.000 → 40.000, tanggal tertua 2 hari lalu, umur 0/1/2
+  hari, total diterima 70.000, disetor 30.000, belum disetor 40.000.
+- Negatif izin laporan: Sales User ditolak `PermissionError` saat menjalankan laporan.
+- Uji konkurensi manual (dua proses `bench execute` terpisah pada faktur committed outstanding
+  100.000, worker A menahan kunci 2 detik setelah validasi): worker A sukses membuat Payment
+  Entry `ACC-PAY-2027-00001`; worker B menunggu 2,32 detik lalu ditolak
+  `PaymentExceedsAvailableError` dengan pending 60.000, sisa 40.000, `error_code`
+  `payment_exceeds_available`. Data uji dan probe sementara sudah dibersihkan.
+
+Regresi: `test_canvass` 9 test lulus; `test_billing_supervision` 11 dari 12 lulus (satu
+kegagalan baseline `test_supervision_summary_metrics` 300000 != 400000 sudah ada sejak audit).
+Suite backend penuh: 110 test dijalankan, 106 lulus, 4 kegagalan/error baseline yang sama dengan
+Tahap 0–2 (`test_supervision_summary_metrics`, `test_employee_checkin_permissions`,
+`setUpClass test_stage6_monitoring`, `setUpClass test_stage4_antifraud`).
+
+### `bench migrate`
+
+1. Backup site: `bench --site <site> backup --with-files`.
+2. Deploy kode lalu `bench --site <site> migrate` (membuat custom field
+   `Account-custom_sfa_sales_person`, mendaftarkan Script Report
+   `SFA Sales TO Daily Deposit`, dan memperbarui workspace/sidebar `SFA Mobile`).
+3. `bench --site <site> clear-cache`, restart web/worker/RQ.
+4. Verifikasi: custom field tampil di Account; laporan muncul di workspace/sidebar dan bisa
+   dibuka role Accounts User/Sales Manager; buat pembayaran tunai sales lalu cek akun
+   `Kas TO - <Sales Person>` terbentuk dan laporan menampilkan angkanya.
+
+### Rollback
+
+- Kode: revert perubahan Tahap 3 lalu `bench --site <site> migrate`. Hapus Script Report
+  `SFA Sales TO Daily Deposit` dan custom field `Account-custom_sfa_sales_person` bila ingin
+  bersih total (setelah backup); akun `Kas TO - <Sales Person>` yang sudah terpakai jangan
+  dihapus bila memiliki mutasi.
+- Data: restore backup site sebelum migrate bila ingin menghilangkan perubahan workspace/sidebar
+  atau akun kas yang sempat dibuat otomatis.
+- Antrean offline di HP yang tertahan `Perlu Review` karena `payment_exceeds_available` tetap
+  aman di perangkat. Setelah rollback server lama menerima ulang pembayaran tersebut; jangan
+  hapus antrean sebelum dipastikan tidak akan dipakai.

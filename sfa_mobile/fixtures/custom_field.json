@@ -453,5 +453,17 @@
   "unique": 1,
   "no_copy": 1,
   "read_only": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Account-custom_sfa_sales_person",
+  "dt": "Account",
+  "fieldname": "custom_sfa_sales_person",
+  "label": "SFA Sales Person",
+  "fieldtype": "Link",
+  "insert_after": "account_number",
+  "module": "SFA Mobile",
+  "options": "Sales Person",
+  "no_copy": 1
  }
 ]

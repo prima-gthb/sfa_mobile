@@ -8,6 +8,12 @@ from sfa_mobile.api.v1.common import get_user_context, server_time
 from sfa_mobile.utils.catalog import default_company
 from sfa_mobile.utils.context import check_customer_scope, require_roles
 from sfa_mobile.utils.dates import parse_client_datetime
+from sfa_mobile.utils.payment_limits import (
+	attach_payment_limits,
+	lock_invoices,
+	validate_reference_limits,
+)
+from sfa_mobile.utils.sales_cash import ensure_sales_cash_account, is_cash_mode
 from sfa_mobile.utils.supervision import resolve_scope_sales_persons
 from sfa_mobile.utils.response import conflict, exists, success
 from sfa_mobile.utils.sales_team import (
@@ -323,11 +329,6 @@ def _resolve_payment_references(customer, amount, sales_invoice, references, mod
 		amount = flt(amount) if amount is not None else outstanding
 		if amount <= 0:
 			frappe.throw(_("Jumlah pembayaran harus lebih dari 0."), frappe.ValidationError)
-		if amount > outstanding + 0.005:
-			frappe.throw(
-				_("Jumlah pembayaran melebihi outstanding faktur ({0}).").format(outstanding),
-				frappe.ValidationError,
-			)
 		parsed = [
 			{
 				"reference_doctype": "Sales Invoice",
@@ -360,13 +361,6 @@ def _resolve_payment_references(customer, amount, sales_invoice, references, mod
 		invoice = _load_invoice(row["reference_name"], mode, names, ctx)
 		if invoice.customer != customer:
 			frappe.throw(_("Referensi {0} bukan milik customer ini.").format(invoice.name), frappe.ValidationError)
-		if row["allocated_amount"] > flt(invoice.outstanding_amount) + 0.005:
-			frappe.throw(
-				_("Alokasi untuk {0} melebihi outstanding ({1}).").format(
-					invoice.name, invoice.outstanding_amount
-				),
-				frappe.ValidationError,
-			)
 		row["allocated_amount"] = round(row["allocated_amount"], 2)
 		invoices.append(invoice)
 	return customer, amount, parsed, invoices
@@ -400,11 +394,16 @@ def _doc_signature(doc):
 	}
 
 
-def _find_payment_by_uuid(uuid_value):
-	name = frappe.db.get_value("Payment Entry", {"custom_sfa_uuid": str(uuid_value)}, "name")
+def _find_payment_by_uuid(uuid_value, locking=False):
+	name = frappe.db.get_value(
+		"Payment Entry",
+		{"custom_sfa_uuid": str(uuid_value)},
+		"name",
+		for_update=locking,
+	)
 	if not name:
 		return None
-	return frappe.get_doc("Payment Entry", name)
+	return frappe.get_doc("Payment Entry", name, for_update=locking)
 
 
 def _existing_payment_response(doc, mode, names, ctx, conflict_payload=False):
@@ -472,13 +471,16 @@ def _validate_store_visit(store_visit, customer, mode, names, ctx):
 def _build_payment_entry(uuid, customer, amount, parsed, invoices, mode_of_payment, reference_no, reference_date, remarks, store_visit, client_created_at, ctx, mode, names, canvass_session=None):
 	invoice = invoices[0]
 	company = invoice.company
-	paid_to = _mode_account(company, mode_of_payment)
+	sales_person = _invoice_sales_person(invoice)
+	if not canvass_session and sales_person and is_cash_mode(mode_of_payment):
+		paid_to = ensure_sales_cash_account(company, sales_person)
+	else:
+		paid_to = _mode_account(company, mode_of_payment)
 	if not paid_to:
 		frappe.throw(
 			_("Akun kas/bank default perusahaan {0} belum diatur.").format(company),
 			frappe.ValidationError,
 		)
-	sales_person = _invoice_sales_person(invoice)
 	visit_name = _validate_store_visit(store_visit, customer, mode, names, ctx)
 	company_doc = frappe.get_cached_doc("Company", company)
 	posting_date = getdate(nowdate())
@@ -521,6 +523,7 @@ def _build_payment_entry(uuid, customer, amount, parsed, invoices, mode_of_payme
 		"references": reference_rows,
 	}
 	doc = frappe.get_doc(payload)
+	doc.flags.ignore_sfa_payment_limit = True
 	doc.insert()
 	return doc
 
@@ -580,9 +583,11 @@ def outstanding(from_date=None, to_date=None, customer=None, sales_person=None, 
 		"as_of_date": str(today),
 	}
 	limit = min(max(cint(limit) or 100, 1), 500)
+	visible = result[:limit]
+	attach_payment_limits(visible)
 	return success(
 		{
-			"invoices": result[:limit],
+			"invoices": visible,
 			"summary": summary,
 			"server_time": server_time(),
 		}
@@ -706,6 +711,19 @@ def payment_draft(
 	if existing:
 		is_conflict = signature != _doc_signature(existing)
 		return _existing_payment_response(existing, mode, names, ctx, conflict_payload=is_conflict)
+	invoice_names = sorted({invoice.name for invoice in invoices})
+	lock_invoices(invoice_names)
+	existing = _find_payment_by_uuid(uuid, locking=True)
+	if existing:
+		is_conflict = signature != _doc_signature(existing)
+		return _existing_payment_response(existing, mode, names, ctx, conflict_payload=is_conflict)
+	validate_reference_limits(
+		invoice_names,
+		parsed,
+		current_payment=None,
+		exclude_uuid=str(uuid),
+		lock=True,
+	)
 	try:
 		doc = _build_payment_entry(
 			uuid,

@@ -251,6 +251,22 @@
    "child": 0,
    "collapsible": 0,
    "hidden": 0,
+   "icon": "wallet",
+   "indent": 0,
+   "is_default_module": 0,
+   "keep_closed": 0,
+   "label": "SFA Sales TO Daily Deposit",
+   "link_to": "SFA Sales TO Daily Deposit",
+   "link_type": "Report",
+   "open_in_new_tab": 0,
+   "show_arrow": 0,
+   "type": "Link"
+  },
+  {
+   "added": 0,
+   "child": 0,
+   "collapsible": 0,
+   "hidden": 0,
    "icon": "settings",
    "indent": 0,
    "is_default_module": 0,
@@ -279,7 +295,7 @@
    "type": "Link"
   }
  ],
- "modified": "2027-01-01 07:55:00.000000",
+ "modified": "2027-01-01 09:05:00.000000",
  "modified_by": "Administrator",
  "module": "SFA Mobile",
  "name": "SFA Mobile",

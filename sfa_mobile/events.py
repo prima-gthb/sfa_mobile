@@ -131,8 +131,10 @@ def _guard_manager_sales_invoice(doc):
 def payment_entry_validate(doc, method=None):
 	from sfa_mobile.utils.billing_guard import ensure_receipt_number
 	from sfa_mobile.utils.canvass import validate_canvass_payment_entry
+	from sfa_mobile.utils.payment_limits import validate_payment_entry_limits
 
 	validate_canvass_payment_entry(doc, method=method)
+	validate_payment_entry_limits(doc)
 	ensure_receipt_number(doc)
 
 

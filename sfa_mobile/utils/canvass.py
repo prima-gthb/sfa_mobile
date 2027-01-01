@@ -449,6 +449,9 @@ def session_data(doc, with_details=False):
 		invoices = session_invoice_rows(doc.name)
 		data["invoices"] = [row for row in invoices if not cint(row.is_return)]
 		data["returns"] = [row for row in invoices if cint(row.is_return)]
+		from sfa_mobile.utils.payment_limits import attach_payment_limits
+
+		attach_payment_limits(data["invoices"])
 		pending_returns = frappe.get_all(
 			"Sales Invoice",
 			filters={
