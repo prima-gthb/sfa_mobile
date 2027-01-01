@@ -1857,6 +1857,10 @@ dipakai ulang. Perubahan backend hanya penambahan test cakupan/status dan sinkro
 - Negatif: akses detail geo-tag milik sales lain ditolak (di atas); validasi duplikat/scope
   pengajuan yang sudah ada tetap lulus.
 
+Regresi penuh backend setelah Tahap 2–3: **129 test dijalankan, 125 lulus**, 4 kegagalan/error
+baseline yang sama (`test_supervision_summary_metrics`, `test_employee_checkin_permissions`,
+`setUpClass test_stage6_monitoring`, `setUpClass test_stage4_antifraud`); tidak ada kegagalan baru.
+
 ### `bench migrate`
 
 Tidak ada migrasi skema/data baru untuk Tahap 3. `bench migrate` tidak diperlukan bila Tahap 2
