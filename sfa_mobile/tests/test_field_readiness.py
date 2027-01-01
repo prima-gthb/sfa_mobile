@@ -216,6 +216,8 @@ class SFAFieldReadinessTestCase(SFATestCase):
 			"/api/method/sfa_mobile.api.v1.outlet.review_geo_tag",
 			"/api/method/sfa_mobile.api.v1.billing.submit_payment",
 			"/api/method/sfa_mobile.api.v1.canvass.session_reconcile",
+			"/api/method/sfa_mobile.api.v1.canvass.session_reconcile_preview",
+			"/api/method/sfa_mobile.api.v1.outlet.geo_tag_coordinate_mismatches",
 			"/api/method/sfa_mobile.api.v1.monitoring.summary",
 		):
 			self._set_request(path=path, headers=self._headers(token))

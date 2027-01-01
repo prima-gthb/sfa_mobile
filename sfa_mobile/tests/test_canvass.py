@@ -843,6 +843,24 @@ class SFACanvassTestCase(SFATestCase):
 		self.assertAlmostEqual(closed["cash_expected"], 70000.0, places=2)
 		self.assertAlmostEqual(closed["variance_amount"], 0.0, places=2)
 
+		frappe.set_user(self.user_accounts)
+		preview = canvass_api.session_reconcile_preview(name=session)["data"]["preview"]
+		self.assertAlmostEqual(preview["cash_expected"], 70000.0, places=2)
+		self.assertAlmostEqual(preview["deposited_amount"], 70000.0, places=2)
+		self.assertAlmostEqual(preview["variance_amount"], 0.0, places=2)
+		self.assertFalse(preview["ready"])
+		self.assertTrue(preview["vehicle_has_stock"])
+		self.assertTrue(preview["vehicle_stock"])
+		self.assertEqual(preview["draft_invoices"], [])
+		self.assertEqual(preview["draft_returns"], [])
+		self.assertEqual(preview["draft_payments"], [])
+		self.assertEqual(
+			frappe.db.get_value("Canvass Session", session, "status"),
+			"Closed",
+		)
+		frappe.set_user(self.user_canvasser)
+		self.assertRaises(frappe.PermissionError, canvass_api.session_reconcile_preview, name=session)
+
 		self.assertRaises(frappe.PermissionError, canvass_api.session_reconcile, name=session)
 		frappe.set_user(self.user_manager_a)
 		self.assertRaises(frappe.PermissionError, canvass_api.session_reconcile, name=session)
@@ -857,6 +875,10 @@ class SFACanvassTestCase(SFATestCase):
 		self.assertAlmostEqual(self._bin_qty(self.wh_vehicle), 0.0)
 		self.assertAlmostEqual(self._bin_qty(self.wh_main), 8.0)
 		frappe.set_user(self.user_accounts)
+		preview = canvass_api.session_reconcile_preview(name=session)["data"]["preview"]
+		self.assertTrue(preview["ready"])
+		self.assertFalse(preview["vehicle_has_stock"])
+		self.assertEqual(preview["vehicle_stock"], [])
 		reconciled = canvass_api.session_reconcile(name=session, notes="cocok")["data"]["session"]
 		self.assertEqual(reconciled["status"], "Reconciled")
 		self.assertEqual(reconciled["reconciled_by"], self.user_accounts)
@@ -870,6 +892,45 @@ class SFACanvassTestCase(SFATestCase):
 		canvass_api.session_close(name=session2, deposited_amount=9000, deposits=[])
 		frappe.set_user(self.user_accounts)
 		self.assertRaises(frappe.ValidationError, canvass_api.session_reconcile, name=session2)
+
+	def test_session_reconcile_preview_reports_drafts_and_blocks(self):
+		session = self._open_session(opening_cash=10000)
+		self._load_stock(session, qty=2)
+		invoice = self._invoice(session, qty=1)["data"]["invoice"]
+		payment = self._payment(invoice["name"], amount=10000, mode="Cash")["data"]["payment"]
+		return_payload = {
+			"uuid": str(uuid.uuid4()),
+			"return_against": invoice["name"],
+			"items": [{"item_code": self.item_code, "qty": 1, "uom": "Nos"}],
+			"session": session,
+		}
+		frappe.set_user(self.user_canvasser)
+		returned = canvass_api.create_return(**return_payload)["data"]["invoice"]
+		self.assertEqual(returned["docstatus"], 0)
+		frappe.set_user(self.user_canvasser)
+		canvass_api.session_close(name=session, deposited_amount=10000, deposits=[])
+		frappe.set_user(self.user_accounts)
+		preview = canvass_api.session_reconcile_preview(name=session)["data"]["preview"]
+		self.assertFalse(preview["ready"])
+		self.assertTrue(preview["has_draft_payment"])
+		self.assertTrue(preview["has_draft_invoice"])
+		self.assertFalse(preview["has_variance"])
+		self.assertTrue(preview["vehicle_has_stock"])
+		self.assertEqual(
+			[row["name"] for row in preview["draft_payments"]],
+			[payment["name"]],
+		)
+		self.assertEqual(
+			[row["name"] for row in preview["draft_returns"]],
+			[returned["name"]],
+		)
+		self.assertEqual(preview["draft_invoices"], [])
+		with self.assertRaises(frappe.ValidationError):
+			canvass_api.session_reconcile(name=session)
+		self.assertEqual(
+			frappe.db.get_value("Canvass Session", session, "status"),
+			"Closed",
+		)
 
 	def _stock_return(self, session, qty):
 		frappe.set_user(self.user_stock)

@@ -365,8 +365,7 @@ def session_close(name=None, deposited_amount=None, deposits=None, notes=None):
 	return success({"session": session_data(doc), "server_time": server_time()})
 
 
-@frappe.whitelist()
-def session_reconcile(name=None, notes=None):
+def _load_reconcilable_session(name):
 	require_roles(ACCOUNTS_ROLES)
 	if not name or not frappe.db.exists("Canvass Session", name):
 		frappe.throw(_("Canvass Session tidak ditemukan."), frappe.DoesNotExistError)
@@ -382,30 +381,114 @@ def session_reconcile(name=None, notes=None):
 			_("Hanya sesi berstatus Closed yang dapat direkonsiliasi (status {0}).").format(doc.status),
 			frappe.ValidationError,
 		)
-	draft_si = frappe.get_all(
+	return doc
+
+
+def _reconcile_state(doc):
+	totals = compute_session_totals(doc)
+	draft_sales_invoices = frappe.get_all(
 		"Sales Invoice",
 		filters={"custom_sfa_canvass_session": doc.name, "docstatus": 0},
-		pluck="name",
-		limit=5,
+		fields=[
+			"name",
+			"customer",
+			"customer_name",
+			"is_return",
+			"grand_total",
+			"posting_date",
+		],
+		order_by="creation asc",
+		limit=100,
 	)
-	if draft_si:
-		frappe.throw(
-			_("Masih ada Sales Invoice draft pada sesi ini: {0}.").format(", ".join(draft_si)),
-			frappe.ValidationError,
-		)
-	draft_pe = frappe.get_all(
+	draft_payments = frappe.get_all(
 		"Payment Entry",
 		filters={"custom_sfa_canvass_session": doc.name, "docstatus": 0},
-		pluck="name",
-		limit=5,
+		fields=[
+			"name",
+			"party",
+			"party_name",
+			"paid_amount",
+			"received_amount",
+			"posting_date",
+			"mode_of_payment",
+			"status",
+		],
+		order_by="creation asc",
+		limit=100,
 	)
-	if draft_pe:
+	deposited = flt(doc.deposited_amount)
+	variance = round(totals["cash_expected"] - deposited, 2)
+	stock_rows = vehicle_stock_rows(doc.vehicle_warehouse)
+	return {
+		"totals": totals,
+		"cash_expected": totals["cash_expected"],
+		"deposited_amount": deposited,
+		"variance_amount": variance,
+		"draft_sales_invoices": draft_sales_invoices,
+		"draft_invoices": [row for row in draft_sales_invoices if not cint(row.is_return)],
+		"draft_returns": [row for row in draft_sales_invoices if cint(row.is_return)],
+		"draft_payments": draft_payments,
+		"vehicle_stock": stock_rows,
+		"vehicle_has_stock": vehicle_has_stock(doc.vehicle_warehouse),
+	}
+
+
+@frappe.whitelist()
+def session_reconcile_preview(name=None):
+	doc = _load_reconcilable_session(name)
+	state = _reconcile_state(doc)
+	preview = {
+		"cash_expected": state["cash_expected"],
+		"deposited_amount": state["deposited_amount"],
+		"variance_amount": state["variance_amount"],
+		"draft_invoices": state["draft_invoices"],
+		"draft_returns": state["draft_returns"],
+		"draft_payments": state["draft_payments"],
+		"vehicle_stock": state["vehicle_stock"],
+		"vehicle_has_stock": state["vehicle_has_stock"],
+		"has_draft_invoice": bool(state["draft_sales_invoices"]),
+		"has_draft_payment": bool(state["draft_payments"]),
+		"has_variance": abs(flt(state["variance_amount"])) > 0.01,
+		"ready": not state["draft_sales_invoices"]
+		and not state["draft_payments"]
+		and abs(flt(state["variance_amount"])) <= 0.01
+		and not state["vehicle_has_stock"],
+	}
+	return success(
+		{
+			"session": session_data(doc, with_details=True),
+			"preview": preview,
+			"server_time": server_time(),
+		}
+	)
+
+
+@frappe.whitelist()
+def session_reconcile(name=None, notes=None):
+	doc = _load_reconcilable_session(name)
+	state = _reconcile_state(doc)
+	draft_si_names = [row.name for row in state["draft_sales_invoices"]]
+	if draft_si_names:
 		frappe.throw(
-			_("Masih ada Payment Entry draft yang belum dikonfirmasi: {0}.").format(", ".join(draft_pe)),
+			_("Masih ada Sales Invoice draft pada sesi ini: {0}.").format(
+				", ".join(draft_si_names[:5])
+			),
 			frappe.ValidationError,
 		)
-	totals = apply_session_totals(doc)
-	doc.variance_amount = round(totals["cash_expected"] - flt(doc.deposited_amount), 2)
+	draft_pe_names = [row.name for row in state["draft_payments"]]
+	if draft_pe_names:
+		frappe.throw(
+			_("Masih ada Payment Entry draft yang belum dikonfirmasi: {0}.").format(
+				", ".join(draft_pe_names[:5])
+			),
+			frappe.ValidationError,
+		)
+	totals = state["totals"]
+	doc.total_invoiced = totals["total_invoiced"]
+	doc.total_collected = totals["total_collected"]
+	doc.total_returns = totals["total_returns"]
+	doc.cash_expected = totals["cash_expected"]
+	doc.variance_amount = state["variance_amount"]
 	if abs(flt(doc.variance_amount)) > 0.01:
 		frappe.throw(
 			_("Selisih kas canvass {0}; kas seharusnya {1}, setoran {2}.").format(
@@ -413,7 +496,7 @@ def session_reconcile(name=None, notes=None):
 			),
 			frappe.ValidationError,
 		)
-	if vehicle_has_stock(doc.vehicle_warehouse):
+	if state["vehicle_has_stock"]:
 		frappe.throw(
 			_("Masih ada stok di gudang kendaraan {0}; lakukan retur stok terlebih dahulu.").format(
 				doc.vehicle_warehouse
@@ -428,7 +511,6 @@ def session_reconcile(name=None, notes=None):
 	with sfa_server_action("canvass_session", "reconcile"):
 		doc.save()
 	return success({"session": session_data(doc), "server_time": server_time()})
-
 
 @frappe.whitelist()
 def vehicle_stock(session=None, warehouse=None):

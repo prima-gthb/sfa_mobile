@@ -66,6 +66,7 @@
    "options": "Pending\nApproved\nRejected",
    "default": "Pending",
    "reqd": 1,
+   "read_only": 1,
    "in_list_view": 1,
    "in_standard_filter": 1
   },
@@ -254,7 +255,7 @@
   }
  ],
  "links": [],
- "modified": "2026-12-30 02:10:00.000000",
+ "modified": "2027-01-01 11:10:00.000000",
  "modified_by": "Administrator",
  "module": "SFA Mobile",
  "name": "Geo Tag Request",

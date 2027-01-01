@@ -8,9 +8,11 @@ from sfa_mobile.utils.context import (
 	existing_fields,
 	require_roles,
 	require_user_permissions,
+	sfa_server_action,
 )
 from sfa_mobile.utils.geo import has_coordinates, haversine_km, haversine_meters, validate_coordinates
 from sfa_mobile.utils.response import exists, success
+from sfa_mobile.utils.supervision import allowed_sales_person_names
 from sfa_mobile.utils.sales_team import (
 	attach_sales_person,
 	get_sales_person,
@@ -571,7 +573,8 @@ def review_request(name, action, review_notes=None):
 
 	if action == "reject":
 		req.status = "Rejected"
-		req.save()
+		with sfa_server_action("outlet_request", "review"):
+			req.save()
 		return success({"request": _doc_data(req, REQUEST_FIELDS)})
 
 	from sfa_mobile.utils.field_guard import ensure_no_outlet_duplicate
@@ -584,7 +587,8 @@ def review_request(name, action, review_notes=None):
 	req.customer = customer.name
 	req.address = address.name
 	req.contact = contact.name
-	req.save()
+	with sfa_server_action("outlet_request", "review"):
+		req.save()
 	return success(
 		{
 			"request": _doc_data(req, REQUEST_FIELDS),
@@ -711,7 +715,8 @@ def review_geo_tag(name, action, review_notes=None):
 
 	if action == "reject":
 		req.status = "Rejected"
-		req.save()
+		with sfa_server_action("geo_tag_request", "review"):
+			req.save()
 		return success({"request": _doc_data(req, GEO_TAG_FIELDS)})
 
 	customer = frappe.get_doc("Customer", req.customer)
@@ -723,13 +728,110 @@ def review_geo_tag(name, action, review_notes=None):
 	customer.save()
 
 	req.status = "Approved"
-	req.save()
+	with sfa_server_action("geo_tag_request", "review"):
+		req.save()
 	return success(
 		{
 			"request": _doc_data(req, GEO_TAG_FIELDS),
 			"customer": customer.name,
 		}
 	)
+
+
+@frappe.whitelist()
+def geo_tag_coordinate_mismatches():
+	require_roles(("Sales Manager", "System Manager"))
+	user = frappe.session.user
+	roles = set(frappe.get_roles(user))
+	request_filters = {"status": "Approved"}
+	if user != "Administrator" and "System Manager" not in roles:
+		allowed = allowed_sales_person_names(user)
+		if not allowed:
+			frappe.throw(
+				"User Permission Sales Person belum diatur untuk akun ini.",
+				frappe.PermissionError,
+			)
+		request_filters["sales_person"] = ["in", list(allowed)]
+
+	requests = frappe.get_all(
+		"Geo Tag Request",
+		filters=request_filters,
+		fields=[
+			"name",
+			"customer",
+			"customer_name",
+			"sales_person",
+			"latitude",
+			"longitude",
+			"reviewed_at",
+			"creation",
+		],
+		order_by="creation desc, name desc",
+		limit=10000,
+	)
+	latest_by_customer = {}
+	for row in requests:
+		latest_by_customer.setdefault(row.customer, row)
+
+	customers = {}
+	if latest_by_customer:
+		for row in frappe.get_all(
+			"Customer",
+			filters={"name": ["in", list(latest_by_customer)]},
+			fields=[
+				"name",
+				"customer_name",
+				"custom_sfa_latitude",
+				"custom_sfa_longitude",
+				"custom_sfa_geo_source",
+				"custom_sfa_geo_updated_at",
+			],
+			limit=10000,
+		):
+			customers[row.name] = row
+
+	mismatches = []
+	for customer_name, latest in latest_by_customer.items():
+		customer = customers.get(customer_name)
+		if not customer:
+			continue
+		request_has_coords = has_coordinates(latest.latitude, latest.longitude)
+		customer_has_coords = has_coordinates(
+			customer.custom_sfa_latitude, customer.custom_sfa_longitude
+		)
+		if not request_has_coords:
+			continue
+		mismatch = not customer_has_coords
+		distance_m = None
+		if customer_has_coords:
+			distance_m = haversine_meters(
+				latest.latitude,
+				latest.longitude,
+				customer.custom_sfa_latitude,
+				customer.custom_sfa_longitude,
+			)
+			mismatch = distance_m is not None and distance_m > 0.01
+		if not mismatch:
+			continue
+		mismatches.append(
+			{
+				"customer": customer.name,
+				"customer_name": customer.customer_name,
+				"request": latest.name,
+				"sales_person": latest.sales_person,
+				"request_latitude": latest.latitude,
+				"request_longitude": latest.longitude,
+				"customer_latitude": customer.custom_sfa_latitude,
+				"customer_longitude": customer.custom_sfa_longitude,
+				"distance_m": round(distance_m, 1) if distance_m is not None else None,
+				"customer_geo_source": customer.custom_sfa_geo_source,
+				"customer_geo_updated_at": customer.custom_sfa_geo_updated_at,
+				"request_reviewed_at": latest.reviewed_at,
+				"request_created_at": latest.creation,
+			}
+		)
+	mismatches.sort(key=lambda row: row["customer_name"] or row["customer"])
+	return success({"count": len(mismatches), "mismatches": mismatches})
 
 
 @frappe.whitelist()

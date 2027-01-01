@@ -33,6 +33,9 @@ IMMUTABLE_FIELDS = (
 
 
 class OutletRequest(Document):
+	def _server_action(self):
+		return getattr(frappe.flags, "sfa_outlet_request_action", None)
+
 	def before_insert(self):
 		settings = get_settings()
 		user = frappe.session.user
@@ -97,6 +100,27 @@ class OutletRequest(Document):
 		for field in IMMUTABLE_FIELDS:
 			if self.get(field) != before.get(field):
 				frappe.throw(_("Field {0} tidak dapat diubah.").format(field), frappe.ValidationError)
+		action = self._server_action()
+		if action == "review" and not is_manager:
+			frappe.throw(
+				_("Hanya Sales Manager yang dapat menyetujui atau menolak."), frappe.PermissionError
+			)
+		review_fields = (
+			"status",
+			"reviewed_by",
+			"reviewed_at",
+			"review_notes",
+			"customer",
+			"address",
+			"contact",
+		)
+		if action != "review" and any(
+			self.get(field) != before.get(field) for field in review_fields
+		):
+			frappe.throw(
+				_("Status dan data review Outlet Request hanya dapat diubah melalui review_request."),
+				frappe.PermissionError,
+			)
 		if before.status != "Pending":
 			frappe.throw(_("Permintaan yang sudah direview tidak dapat diubah."), frappe.ValidationError)
 		if self.status != before.status:

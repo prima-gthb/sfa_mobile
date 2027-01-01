@@ -1562,3 +1562,95 @@ Flutter lulus**; detail ada di README Flutter.
   audit; tidak perlu diubah. Antrean offline HP yang tertahan berstatus `pending` dengan pesan
   `Ditahan:` tetap aman dan dapat diproses ulang setelah server lama terpasang. Jangan hapus
   antrean sebelum dipastikan kosong.
+
+## Approval Desk: geo-tag, outlet baru, dan rekonsiliasi canvass
+
+Semua aksi memakai ulang endpoint dan validasi yang sudah ada; tidak ada DocType atau custom field baru.
+
+### Perubahan
+
+- **Geo Tag Request**
+  - `status` di `geo_tag_request.json` dibuat `read_only`.
+  - `GeoTagRequest._server_action()` membaca `frappe.flags.sfa_geo_tag_request_action`.
+    Perubahan `status`, `reviewed_by`, `reviewed_at`, atau `review_notes` tanpa aksi
+    `review` ditolak dengan `PermissionError` (berlaku untuk form, REST, dan `set_value`).
+  - `review_geo_tag` membungkus `req.save()` dengan
+    `sfa_server_action("geo_tag_request", "review")`.
+  - `geo_tag_request.js` baru: tombol **Setujui** dan **Tolak** saat status `Pending` untuk
+    Sales Manager/Administrator, dialog `review_notes`, serta tampilan koordinat lama Customer,
+    koordinat baru, jarak, dan alasan review sebelum keputusan.
+- **Outlet Request (NOO)**
+  - `status` di `outlet_request.json` dibuat `read_only`.
+  - `OutletRequest._server_action()` membaca `frappe.flags.sfa_outlet_request_action`.
+    Perubahan `status`, `reviewed_by`, `reviewed_at`, `review_notes`, `customer`, `address`,
+    atau `contact` tanpa aksi `review` ditolak dengan `PermissionError`.
+  - `review_request` membungkus `req.save()` dengan
+    `sfa_server_action("outlet_request", "review")`; Customer, Address, dan Contact tetap
+    dibuat oleh logika yang sudah ada.
+  - `outlet_request.js` baru: tombol **Setujui** dan **Tolak** saat status `Pending` untuk
+    Sales Manager/Administrator, dialog `review_notes`, link Customer/Address/Contact setelah
+    Approved, dan peringatan `review_reasons` bila `review_required`.
+- **Canvass Session**
+  - Pengecekan rekonsiliasi direfaktori ke `_load_reconcilable_session` dan `_reconcile_state`
+    di `api/v1/canvass.py`; `session_reconcile` memakai helper yang sama.
+  - Endpoint Desk-only baru `session_reconcile_preview(name)` (role `Accounts User`) yang
+    mengembalikan kas seharusnya, setoran, selisih, draft invoice/retur/pembayaran, sisa stok
+    gudang kendaraan, dan flag `ready` tanpa mengubah status sesi. Endpoint ditambahkan ke
+    `MOBILE_DESK_ONLY_PATHS`.
+  - `canvass_session.js` baru: tombol **Rekonsiliasi** saat status `Closed` untuk
+    Accounts User/Administrator (disembunyikan untuk pembuat sesi), menampilkan preview sebelum
+    konfirmasi lalu memanggil `session_reconcile`; server tetap menolak pembuat sesi, role salah,
+    draft, selisih, dan stok tersisa.
+- **Pemeriksaan data lama**
+  - Endpoint read-only Desk-only `geo_tag_coordinate_mismatches()` (Sales Manager/System Manager,
+    dibatasi User Permission Sales Person untuk non-System Manager) memilih hanya Geo Tag Request
+    `Approved` terbaru per Customer berdasarkan `creation desc, name desc`, lalu membandingkan
+    koordinatnya dengan Customer. Endpoint ditambahkan ke `MOBILE_DESK_ONLY_PATHS`.
+  - Hasil pemeriksaan pada `site1.localhost` (2027-01-01): **0 mismatch** (`count: 0`,
+    `mismatches: []`). Tidak ada data yang diubah.
+
+### File berubah
+
+- Baru: `sfa_mobile/sfa_mobile/doctype/geo_tag_request/geo_tag_request.js`,
+  `sfa_mobile/sfa_mobile/doctype/outlet_request/outlet_request.js`,
+  `sfa_mobile/sfa_mobile/doctype/canvass_session/canvass_session.js`.
+- Diubah: `sfa_mobile/sfa_mobile/doctype/geo_tag_request/geo_tag_request.py`,
+  `sfa_mobile/sfa_mobile/doctype/geo_tag_request/geo_tag_request.json`,
+  `sfa_mobile/sfa_mobile/doctype/outlet_request/outlet_request.py`,
+  `sfa_mobile/sfa_mobile/doctype/outlet_request/outlet_request.json`,
+  `sfa_mobile/api/v1/outlet.py`, `sfa_mobile/api/v1/canvass.py`,
+  `sfa_mobile/utils/security.py`, `sfa_mobile/tests/test_outlet_api.py`,
+  `sfa_mobile/tests/test_canvass.py`, `sfa_mobile/tests/test_field_readiness.py`.
+
+### Test
+
+- `test_outlet_api`: **9 test lulus** (18,383 detik), termasuk penolakan perubahan status
+  langsung lewat `doc.save()`/`set_value` untuk geo-tag dan outlet request, serta pemeriksaan
+  mismatch read-only yang memilih request Approved terbaru.
+- `test_field_readiness`: **7 test lulus** (11,833 detik); token mobile ditolak untuk
+  `review_geo_tag`, `review_request`, `session_reconcile`,
+  `session_reconcile_preview`, dan `geo_tag_coordinate_mismatches`.
+- `test_canvass`: **15 test lulus** (47,512 detik), termasuk preview kas/draft/stok dan
+  penolakan rekonsiliasi oleh pembuat sesi/role salah.
+- Sintaks ketiga file JS lolos `node --check`.
+- Suite backend penuh: **119 test dijalankan, 115 lulus**, 4 kegagalan/error baseline yang sama
+  (`test_supervision_summary_metrics`, `test_employee_checkin_permissions`,
+  `setUpClass test_stage6_monitoring`, `setUpClass test_stage4_antifraud`).
+
+### `bench migrate`
+
+1. Backup site: `bench --site <site> backup --with-files`.
+2. Deploy kode lalu `bench --site <site> migrate` (memperbarui properti `read_only` field
+   `status` pada DocType Geo Tag Request dan Outlet Request, serta memuat file JS form).
+   Di `dev-bench` site `site1.localhost` migrate selesai exit 0.
+3. `bench --site <site> clear-cache`, restart web/worker/RQ.
+4. Verifikasi: status form read-only; tombol Setujui/Tolak muncul untuk Sales Manager pada
+   dokumen Pending; tombol Rekonsiliasi muncul untuk Accounts User pada sesi Closed.
+
+### Rollback
+
+- Kode: revert perubahan ini lalu `bench --site <site> migrate`; properti `read_only` status
+  kembali ke kondisi sebelumnya dan file JS baru tidak lagi dimuat. Tidak ada kolom/tabel baru
+  yang perlu dihapus.
+- Data: tidak ada migration data. Dokumen yang sudah direview tetap menyimpan `reviewed_by`,
+  `reviewed_at`, `review_notes`, dan status hasil API. Pemeriksaan mismatch hanya read-only.

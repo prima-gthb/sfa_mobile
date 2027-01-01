@@ -1,6 +1,7 @@
 import uuid
 
 import frappe
+from frappe.client import set_value
 from frappe.utils import now_datetime
 
 from sfa_mobile.api.v1 import outlet as outlet_api
@@ -180,3 +181,116 @@ class TestOutletApi(SFATestCase):
 		self.assertAlmostEqual(customer.custom_sfa_latitude, -5.1410, places=4)
 		self.assertAlmostEqual(customer.custom_sfa_longitude, 119.4310, places=4)
 		self.assertEqual(customer.custom_sfa_geo_source, "Geotag")
+
+	def test_direct_status_mutations_blocked(self):
+		frappe.set_user(self.user_sales1)
+		tag = outlet_api.create_geo_tag(
+			uuid=str(uuid.uuid4()),
+			customer=self.customer_a1,
+			latitude=-5.1410,
+			longitude=119.4310,
+			accuracy=5,
+			device_time=now_datetime(),
+		)["data"]
+		frappe.set_user(self.user_manager_a)
+		doc = frappe.get_doc("Geo Tag Request", tag["name"])
+		doc.status = "Approved"
+		doc.review_notes = "manual via form"
+		with self.assertRaises(frappe.PermissionError):
+			doc.save()
+		with self.assertRaises(frappe.PermissionError):
+			set_value("Geo Tag Request", tag["name"], "status", "Approved")
+		self.assertEqual(frappe.db.get_value("Geo Tag Request", tag["name"], "status"), "Pending")
+		customer = frappe.get_doc("Customer", self.customer_a1)
+		self.assertAlmostEqual(customer.custom_sfa_latitude, -5.14, places=4)
+		self.assertAlmostEqual(customer.custom_sfa_longitude, 119.43, places=4)
+
+		req = self._create_noo(self.user_sales1)["data"]
+		frappe.set_user(self.user_manager_a)
+		doc = frappe.get_doc("Outlet Request", req["name"])
+		doc.status = "Rejected"
+		doc.review_notes = "manual reject via form"
+		with self.assertRaises(frappe.PermissionError):
+			doc.save()
+		with self.assertRaises(frappe.PermissionError):
+			set_value("Outlet Request", req["name"], "status", "Rejected")
+		doc = frappe.get_doc("Outlet Request", req["name"])
+		doc.customer = self.customer_a1
+		doc.status = "Approved"
+		with self.assertRaises(frappe.PermissionError):
+			doc.save()
+		self.assertEqual(frappe.db.get_value("Outlet Request", req["name"], "status"), "Pending")
+
+	def test_geo_tag_coordinate_mismatches_read_only_and_latest(self):
+		frappe.set_user("Administrator")
+		original = frappe.db.get_value(
+			"Customer",
+			self.customer_a2,
+			[
+				"custom_sfa_latitude",
+				"custom_sfa_longitude",
+				"custom_sfa_geo_source",
+				"custom_sfa_geo_updated_at",
+			],
+			as_dict=True,
+		)
+
+		def restore():
+			frappe.set_user("Administrator")
+			frappe.db.set_value("Customer", self.customer_a2, original, update_modified=False)
+
+		self.addCleanup(restore)
+		frappe.set_user(self.user_sales1)
+		older = outlet_api.create_geo_tag(
+			uuid=str(uuid.uuid4()),
+			customer=self.customer_a2,
+			latitude=-5.1410,
+			longitude=119.4410,
+			accuracy=5,
+			device_time=now_datetime(),
+		)["data"]
+		newer = outlet_api.create_geo_tag(
+			uuid=str(uuid.uuid4()),
+			customer=self.customer_a2,
+			latitude=-5.1420,
+			longitude=119.4420,
+			accuracy=5,
+			device_time=now_datetime(),
+		)["data"]
+		frappe.set_user(self.user_manager_a)
+		outlet_api.review_geo_tag(older["name"], "approve")
+		outlet_api.review_geo_tag(newer["name"], "approve")
+		report = outlet_api.geo_tag_coordinate_mismatches()
+		self.assertEqual(report["status"], "success")
+		rows = [row for row in report["data"]["mismatches"] if row["customer"] == self.customer_a2]
+		self.assertEqual(rows, [])
+
+		frappe.set_user("Administrator")
+		frappe.db.set_value(
+			"Customer",
+			self.customer_a2,
+			{
+				"custom_sfa_latitude": original.custom_sfa_latitude,
+				"custom_sfa_longitude": original.custom_sfa_longitude,
+			},
+			update_modified=False,
+		)
+		frappe.set_user(self.user_manager_a)
+		report = outlet_api.geo_tag_coordinate_mismatches()
+		rows = [row for row in report["data"]["mismatches"] if row["customer"] == self.customer_a2]
+		self.assertEqual(len(rows), 1)
+		self.assertEqual(rows[0]["request"], newer["name"])
+		self.assertAlmostEqual(rows[0]["request_latitude"], -5.142, places=4)
+		self.assertAlmostEqual(rows[0]["request_longitude"], 119.442, places=4)
+		self.assertAlmostEqual(rows[0]["customer_latitude"], original.custom_sfa_latitude, places=4)
+		self.assertGreater(rows[0]["distance_m"], 0)
+		self.assertNotEqual(rows[0]["request"], older["name"])
+		self.assertAlmostEqual(
+			frappe.db.get_value("Customer", self.customer_a2, "custom_sfa_latitude"),
+			original.custom_sfa_latitude,
+			places=4,
+		)
+
+		frappe.set_user(self.user_sales1)
+		with self.assertRaises(frappe.PermissionError):
+			outlet_api.geo_tag_coordinate_mismatches()
