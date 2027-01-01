@@ -66,6 +66,10 @@ VISIT_FIELDS = [
 	"sales_order",
 	"sales_invoice",
 	"notes",
+	"force_closed",
+	"force_close_reason",
+	"force_closed_by",
+	"force_closed_at",
 ]
 
 LIST_FIELDS = [
@@ -87,6 +91,9 @@ LIST_FIELDS = [
 	"sales_invoice",
 	"route_plan",
 	"route_plan_stop",
+	"force_closed",
+	"force_close_reason",
+	"force_closed_at",
 ]
 
 
@@ -268,6 +275,50 @@ def checkout(
 	doc.status = "Completed"
 	with sfa_server_action("store_visit", "checkout"):
 		doc.save()
+	return success(_visit_data(doc))
+
+
+@frappe.whitelist()
+def force_close(name=None, reason=None):
+	require_roles(("Sales Manager", "System Manager"))
+	if not name or not frappe.db.exists("Store Visit", name):
+		frappe.throw("Kunjungan tidak ditemukan.", frappe.DoesNotExistError)
+	reason = str(reason or "").strip()
+	if not reason:
+		frappe.throw("Alasan penutupan kunjungan wajib diisi.", frappe.ValidationError)
+	if len(reason) > 500:
+		frappe.throw("Alasan penutupan maksimal 500 karakter.", frappe.ValidationError)
+	doc = frappe.get_doc("Store Visit", name)
+	doc.check_permission("read")
+	assert_sales_person_allowed(doc.sales_person)
+	if doc.status == "Completed":
+		if cint(doc.get("force_closed")):
+			return exists(_visit_data(doc))
+		frappe.throw("Kunjungan sudah selesai.", frappe.ValidationError)
+	if doc.status != "Checked In":
+		frappe.throw("Kunjungan tidak dalam status Checked In.", frappe.ValidationError)
+	from sfa_mobile.utils.visit_guard import lock_user_visits
+
+	lock_user_visits(doc.user)
+	doc = frappe.get_doc("Store Visit", name, for_update=True)
+	if doc.status == "Completed":
+		if cint(doc.get("force_closed")):
+			return exists(_visit_data(doc))
+		frappe.throw("Kunjungan sudah selesai.", frappe.ValidationError)
+	if doc.status != "Checked In":
+		frappe.throw("Kunjungan tidak dalam status Checked In.", frappe.ValidationError)
+	doc.status = "Completed"
+	doc.force_closed = 1
+	doc.force_close_reason = reason
+	doc.force_closed_by = frappe.session.user
+	with sfa_server_action("store_visit", "force_close"):
+		doc.save()
+	doc.add_comment(
+		"Info",
+		"Kunjungan ditutup oleh {0} karena lupa check-out. Alasan: {1}".format(
+			frappe.session.user, reason
+		),
+	)
 	return success(_visit_data(doc))
 
 

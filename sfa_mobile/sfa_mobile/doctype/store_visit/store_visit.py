@@ -77,7 +77,14 @@ class StoreVisit(Document):
 			self.company = ctx.get("company") or self.company
 		else:
 			self.user = self.user or frappe.session.user
+		from sfa_mobile.utils.visit_guard import ensure_no_active_visit
+
+		ensure_no_active_visit(self.user)
 		self.status = "Checked In"
+		self.force_closed = 0
+		self.force_close_reason = None
+		self.force_closed_by = None
+		self.force_closed_at = None
 		server_time = now_datetime()
 		self.checkin_time = server_time
 		self.checkout_time = None
@@ -147,7 +154,7 @@ class StoreVisit(Document):
 			self._compute_checkin_geo(settings)
 			self._update_review_flags(settings)
 			return
-		if action != "checkout":
+		if action not in ("checkout", "force_close"):
 			frappe.throw(
 				_("Store Visit hanya dapat diubah melalui server."), frappe.ValidationError
 			)
@@ -163,6 +170,9 @@ class StoreVisit(Document):
 					_("Field {0} tidak dapat diubah setelah kunjungan dibuat.").format(field),
 					frappe.ValidationError,
 				)
+		if action == "force_close":
+			self._validate_force_close(settings)
+			return
 		server_time = now_datetime()
 		self.checkout_time = server_time
 		self._check_mock(settings)
@@ -200,8 +210,43 @@ class StoreVisit(Document):
 		self.duration_minutes = max(0, int((end - start).total_seconds() // 60))
 		self._validate_outcome(settings)
 
+	def _validate_force_close(self, settings):
+		user = frappe.session.user
+		roles = set(frappe.get_roles(user))
+		if user != "Administrator" and not roles & {"Sales Manager", "System Manager"}:
+			frappe.throw(
+				_("Hanya Sales Manager yang dapat menutup kunjungan yang lupa check-out."),
+				frappe.PermissionError,
+			)
+		reason = str(self.force_close_reason or "").strip()
+		if not reason:
+			frappe.throw(_("Alasan penutupan kunjungan wajib diisi."), frappe.ValidationError)
+		if len(reason) > 500:
+			frappe.throw(_("Alasan penutupan maksimal 500 karakter."), frappe.ValidationError)
+		server_time = now_datetime()
+		self.force_close_reason = reason
+		self.force_closed = 1
+		self.force_closed_by = user
+		self.force_closed_at = server_time
+		self.checkout_time = server_time
+		self.checkout_device_time = None
+		self.checkout_time_skew_seconds = None
+		self.checkout_time_skew_flagged = 0
+		self.checkout_late_sync = 0
+		self.checkout_latitude = None
+		self.checkout_longitude = None
+		self.checkout_accuracy = None
+		self.checkout_distance_m = None
+		self.checkout_photo = None
+		self.checkout_is_mock = 0
+		start = get_datetime(self.checkin_time) if self.checkin_time else server_time
+		self.duration_minutes = max(0, int((server_time - start).total_seconds() // 60))
+		self._update_review_flags(settings)
+
 	def _update_review_flags(self, settings):
 		reasons = []
+		if cint(self.get("force_closed")):
+			reasons.append("force_closed")
 		if cint(self.checkin_is_mock) or cint(self.checkout_is_mock):
 			reasons.append("mock_location")
 		if self.geo_status == "Outside Radius":

@@ -275,4 +275,9 @@ class SFATestCase(IntegrationTestCase):
 
 	def tearDown(self):
 		frappe.set_user("Administrator")
+		frappe.db.sql(
+			"update `tabStore Visit` set status = 'Completed', "
+			"checkout_time = coalesce(checkout_time, %s) where status = 'Checked In'",
+			(frappe.utils.now_datetime(),),
+		)
 		super().tearDown()

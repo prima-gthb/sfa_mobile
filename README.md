@@ -1465,3 +1465,100 @@ dengan Tahap 0–3 (`test_supervision_summary_metrics`, `test_employee_checkin_p
   dapat dikirim ulang manual setelah server lama terpasang.
 - Data: restore backup site sebelum migrate bila ingin menghapus field/setting/log review yang
   sudah terlanjur dibuat. Jangan menghapus Payment Entry tunai yang sudah tercatat.
+
+## Tahap 5 (baru) — satu kunjungan aktif dan penutupan supervisor
+
+Aturan server:
+- `sfa_mobile/utils/visit_guard.py`: `ensure_no_active_visit(user)` mengunci baris `tabUser`
+  (`SELECT ... FOR UPDATE`) lalu membaca `Store Visit` berstatus `Checked In` untuk user tersebut
+  dengan `FOR UPDATE`. Karena semua jalur check-in (API `visit.checkin`, `sync.push`, REST, dan
+  Desk) melewati `StoreVisit.before_insert`, check-in kedua ditolak dengan `ValidationError`
+  yang menyebut nomor kunjungan aktif, outlet, dan instruksi check-out atau minta Sales Manager
+  menutup kunjungan. Replay UUID yang sama tetap mengembalikan `status=exists` tanpa membuat
+  kunjungan baru. Penguncian baris User membuat dua request check-in bersamaan diproses berurutan
+  sehingga hanya satu yang berhasil.
+- `sfa_mobile/sfa_mobile/doctype/store_visit/store_visit.py`: aksi server baru `force_close`
+  hanya untuk `Sales Manager`/`System Manager`, wajib alasan (maksimal 500 karakter), mengisi
+  `force_closed`, `force_close_reason`, `force_closed_by`, `force_closed_at`, `checkout_time`,
+  menghitung `duration_minutes`, mengosongkan koordinat/foto/device time check-out, dan menambah
+  `force_closed` ke `review_reasons`. Jalur simpan langsung tetap ditolak (`sfa_store_visit_action`
+  harus `checkin`/`checkout`/`force_close`).
+- `sfa_mobile/api/v1/visit.py`: field penutupan supervisor ditambahkan ke respons detail/daftar;
+  endpoint whitelisted `force_close(name, reason)` memeriksa role, scope Sales Person, alasan,
+  mengunci user lalu `Store Visit` (`for_update`), idempoten (`exists`) untuk kunjungan yang sudah
+  ditutup supervisor, dan menulis `Comment` audit berisi email penutup dan alasan.
+- `sfa_mobile/sfa_mobile/doctype/store_visit/store_visit.js`: tombol Desk
+  **Tutup Kunjungan (Lupa Check-out)** muncul untuk Sales Manager/System Manager saat kunjungan
+  berstatus `Checked In`; meminta alasan lalu memanggil `sfa_mobile.api.v1.visit.force_close`.
+- Custom field baru pada DocType `Store Visit` yang sudah ada: `force_closed`,
+  `force_close_reason`, `force_closed_by`, `force_closed_at` (bagian
+  `section_supervisor_close`). Diperlukan karena ERPNext/HRMS tidak menyediakan jejak audit
+  penutupan paksa kunjungan laporan lapangan.
+
+### File berubah
+
+- Baru: `sfa_mobile/utils/visit_guard.py`,
+  `sfa_mobile/sfa_mobile/doctype/store_visit/store_visit.js`.
+- Diubah: `sfa_mobile/api/v1/visit.py`,
+  `sfa_mobile/sfa_mobile/doctype/store_visit/store_visit.py`,
+  `sfa_mobile/sfa_mobile/doctype/store_visit/store_visit.json`,
+  `sfa_mobile/tests/test_visit_api.py`, `sfa_mobile/tests/test_field_audit.py`,
+  `sfa_mobile/tests/base.py`.
+
+### Test positif dan negatif
+
+`sfa_mobile/tests/test_visit_api.py` (8 test lulus di `dev-bench` site `site1.localhost`,
+28,406 detik):
+- Positif/negatif check-in aktif: check-in pertama berhasil `Checked In`; check-in outlet lain
+  oleh sales yang sama ditolak `ValidationError` dengan pesan memuat `SV-2027-...` dan
+  `Sales Manager`; kirim ulang UUID yang sama mengembalikan `status=exists` dengan nama kunjungan
+  yang sama.
+- Negatif izin `force_close`: Sales User ditolak `PermissionError`; Sales Manager wajib alasan
+  (alasan spasi ditolak `ValidationError`); Sales Manager di luar scope Sales Person ditolak
+  `PermissionError`.
+- Positif `force_close`: Sales Manager scope berhasil menutup kunjungan; respons `Completed`,
+  `force_closed=1`, alasan tersimpan, `force_closed_by` = email manager, `force_closed_at` dan
+  `checkout_time` terisi, `duration_minutes >= 0`, `review_reasons` memuat `force_closed`,
+  koordinat check-out kosong, dan `Comment` audit memuat email manager serta alasan. Panggilan
+  ulang mengembalikan `status=exists`; check-in baru setelah penutupan berhasil.
+- Regresi `test_checkin_idempotent_and_mock_block` melakukan check-out lebih dulu sebelum menguji
+  blokir lokasi palsu agar yang diuji benar-benar aturan mock, bukan aturan kunjungan aktif.
+
+`sfa_mobile/tests/test_field_audit.py` (7 test lulus, 32,296 detik): alur uji flag review
+disesuaikan agar menutup kunjungan melalui check-out sebelum check-in berikutnya; seluruh
+assertion flag luar radius, tanpa koordinat, foto, dan check-out tetap lulus.
+
+Uji konkurensi manual (dua proses Python terpisah, masing-masing koneksi DB sendiri pada site
+`site1.localhost`, user sales yang sama, mulai serentak, worker A menahan transaksi 2 detik
+setelah validasi): worker A sukses membuat `SV-2027-00001` selesai dalam 3,631 detik; worker B
+menunggu lalu ditolak `ValidationError` `Masih ada kunjungan berstatus Checked In:
+SV-2027-00001 ...` selesai dalam 3,712 detik. Query DB menunjukkan tepat 1 baris `Store Visit`
+(`Checked In`) untuk user tersebut. Data dan skrip probe sementara sudah dibersihkan.
+
+Regresi dan suite penuh backend: **116 test dijalankan, 112 lulus**, 4 kegagalan/error baseline
+yang sama dengan Tahap 0–4 (`test_supervision_summary_metrics`,
+`test_employee_checkin_permissions`, `setUpClass test_stage6_monitoring`,
+`setUpClass test_stage4_antifraud`). Validasi Flutter: `flutter analyze` bersih dan **158 test
+Flutter lulus**; detail ada di README Flutter.
+
+### `bench migrate`
+
+1. Backup site: `bench --site <site> backup --with-files`.
+2. Deploy kode lalu `bench --site <site> migrate` (menambah field `force_closed`,
+   `force_close_reason`, `force_closed_by`, `force_closed_at` beserta section/column pada
+   DocType `Store Visit`, dan memuat `store_visit.js`). Di `dev-bench` site `site1.localhost`
+   migrate selesai exit 0.
+3. `bench --site <site> clear-cache`, restart web/worker/RQ.
+4. Verifikasi: field penutupan tampil di form Store Visit; tombol
+   **Tutup Kunjungan (Lupa Check-out)** muncul untuk Sales Manager/System Manager pada kunjungan
+   `Checked In`; check-in kedua ditolak; `force_close` mengisi field audit dan Comment.
+
+### Rollback
+
+- Kode: revert perubahan Tahap 5 lalu `bench --site <site> migrate`. Kolom baru pada tabel
+  `tabStore Visit` boleh dibiarkan (kode lama mengabaikannya); bila ingin bersih total, restore
+  backup site sebelum migrate.
+- Data: kunjungan yang sudah ditutup supervisor tetap berstatus `Completed` dan menyimpan jejak
+  audit; tidak perlu diubah. Antrean offline HP yang tertahan berstatus `pending` dengan pesan
+  `Ditahan:` tetap aman dan dapat diproses ulang setelah server lama terpasang. Jangan hapus
+  antrean sebelum dipastikan kosong.

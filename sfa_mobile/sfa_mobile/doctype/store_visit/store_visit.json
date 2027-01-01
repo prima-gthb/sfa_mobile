@@ -53,6 +53,12 @@
   "checkout_photo",
   "checkout_is_mock",
   "duration_minutes",
+  "section_supervisor_close",
+  "force_closed",
+  "force_close_reason",
+  "column_break_supervisor_close",
+  "force_closed_by",
+  "force_closed_at",
   "section_review",
   "review_required",
   "review_reasons",
@@ -352,6 +358,42 @@
    "label": "Review"
   },
   {
+   "fieldname": "force_closed",
+   "fieldtype": "Check",
+   "label": "Ditutup Supervisor",
+   "read_only": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "section_supervisor_close",
+   "fieldtype": "Section Break",
+   "label": "Penutupan Supervisor"
+  },
+  {
+   "fieldname": "force_close_reason",
+   "fieldtype": "Small Text",
+   "label": "Alasan Penutupan",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_supervisor_close",
+   "fieldtype": "Column Break",
+   "label": "Column Break Supervisor Close"
+  },
+  {
+   "fieldname": "force_closed_by",
+   "fieldtype": "Link",
+   "label": "Ditutup Oleh",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "force_closed_at",
+   "fieldtype": "Datetime",
+   "label": "Ditutup Pada",
+   "read_only": 1
+  },
+  {
    "fieldname": "review_required",
    "fieldtype": "Check",
    "label": "Perlu Review",
@@ -410,7 +452,7 @@
   }
  ],
  "links": [],
- "modified": "2026-12-30 02:10:00.000000",
+ "modified": "2027-01-01 10:15:00.000000",
  "modified_by": "Administrator",
  "module": "SFA Mobile",
  "name": "Store Visit",

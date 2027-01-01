@@ -369,17 +369,19 @@ class SFAFieldAuditTestCase(SFATestCase):
 			self.assertIn(reason, visit["review_reasons"])
 		self.assertIsNotNone(visit["checkin_time"])
 		self.assertIsNotNone(visit["checkin_device_time"])
+		self._checkout(visit["name"], -5.14005, 119.43005)
 
 		outside = self._checkin(self.customer_a2, -5.20, 119.50)["data"]
 		self.assertTrue(outside["review_required"])
 		self.assertIn("outside_radius", outside["review_reasons"])
+		self._checkout(outside["name"], -5.20, 119.50)
+
+		with self.assertRaises(frappe.ValidationError):
+			self._checkin(self.customer_a1, -5.14005, 119.43005, photo=None)
 
 		unknown = self._checkin(no_coord.name, -5.14005, 119.43005)["data"]
 		self.assertTrue(unknown["review_required"])
 		self.assertIn("no_coordinates", unknown["review_reasons"])
-
-		with self.assertRaises(frappe.ValidationError):
-			self._checkin(self.customer_a1, -5.14005, 119.43005, photo=None)
 
 		public_photo = self.make_photo(self.user_sales1, "public-checkout", is_private=0)
 		frappe.set_user(self.user_sales1)
