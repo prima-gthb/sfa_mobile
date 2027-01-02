@@ -365,6 +365,31 @@ class TestSyncApi(SFATestCase):
 		self.assertIn(self.customer_sales2, manager_names)
 		self.assertNotIn(self.customer_b1, manager_names)
 
+	def test_pull_includes_inactive_and_out_of_territory_customers(self):
+		frappe.set_user("Administrator")
+		frappe.db.set_value("Customer", self.customer_a1, "disabled", 1, update_modified=False)
+		frappe.db.set_value(
+			"Customer", self.customer_a2, "territory", self.territory_b, update_modified=False
+		)
+		try:
+			frappe.set_user(self.user_sales1)
+			pull = sync_api.pull()["data"]
+			active_names = {row["name"] for row in pull["customers"]}
+			inactive = set(pull["inactive_customers"])
+			self.assertNotIn(self.customer_a1, active_names)
+			self.assertNotIn(self.customer_a2, active_names)
+			self.assertIn(self.customer_a1, inactive)
+			self.assertIn(self.customer_a2, inactive)
+			self.assertIn(self.customer_a3, active_names)
+			self.assertNotIn(self.customer_a3, inactive)
+			self.assertNotIn(self.customer_b1, inactive)
+		finally:
+			frappe.set_user("Administrator")
+			frappe.db.set_value("Customer", self.customer_a1, "disabled", 0, update_modified=False)
+			frappe.db.set_value(
+				"Customer", self.customer_a2, "territory", self.territory_a, update_modified=False
+			)
+
 	def test_push_attendance_operations_with_device_time(self):
 		frappe.set_user(self.user_sales1)
 		in_uuid = str(uuid.uuid4())

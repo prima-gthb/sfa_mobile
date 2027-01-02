@@ -154,14 +154,16 @@ def _next_cursor(page, raw_cursor):
 	return raw_cursor if isinstance(raw_cursor, str) and raw_cursor else None
 
 
-def _pull_customers(ctx, user, is_field, territories, since, page_size, position):
+def _customer_scope_filters(user, is_field, territories):
 	if is_field:
-		customer_filters = {"disabled": 0, "territory": ["in", territories]}
-	elif user != "Administrator":
-		customer_filters = {"disabled": 0}
+		return {"disabled": 0, "territory": ["in", territories]}
+	if user != "Administrator":
 		require_user_permissions("Sales Person")
-	else:
-		customer_filters = {"disabled": 0}
+	return {"disabled": 0}
+
+
+def _pull_customers(user, is_field, territories, since, page_size, position):
+	customer_filters = _customer_scope_filters(user, is_field, territories)
 	if since:
 		customer_filters["modified"] = [">", parse_client_datetime(since)]
 	rows = frappe.get_list(
@@ -176,6 +178,45 @@ def _pull_customers(ctx, user, is_field, territories, since, page_size, position
 	page = rows[:page_size]
 	attach_sales_person("Customer", page)
 	return page, has_more
+
+
+def _inactive_customers(user, is_field, territories, limit=5000):
+	or_filters = [["disabled", "=", 1]]
+	if is_field and territories:
+		or_filters.append(["territory", "not in", territories])
+	if user == "Administrator":
+		rows = frappe.get_all(
+			"Customer", or_filters=or_filters, pluck="name", limit=limit
+		)
+		return [name for name in rows if name]
+	if not is_field:
+		require_user_permissions("Sales Person")
+		rows = frappe.get_list(
+			"Customer",
+			or_filters=or_filters,
+			pluck="name",
+			limit=limit,
+		)
+		return [name for name in rows if name]
+	from sfa_mobile.utils.sales_team import (
+		_applicable_sales_person_docs,
+		parents_for_sales_persons,
+	)
+
+	allowed = _applicable_sales_person_docs(user, "Customer")
+	if not allowed:
+		return []
+	names = parents_for_sales_persons("Customer", allowed, limit=limit * 4)
+	if not names:
+		return []
+	rows = frappe.get_all(
+		"Customer",
+		filters={"name": ["in", names]},
+		or_filters=or_filters,
+		pluck="name",
+		limit=limit,
+	)
+	return [name for name in rows if name]
 
 
 def _pull_items(position):
@@ -204,9 +245,10 @@ def pull(since=None, customer_cursor=None, item_cursor=None):
 		territories = require_user_permissions("Territory")
 
 	customers, customers_has_more = _pull_customers(
-		ctx, user, is_field, territories, since, page_size, customer_position
+		user, is_field, territories, since, page_size, customer_position
 	)
 	items, items_has_more = _pull_items(item_position)
+	inactive_customers = _inactive_customers(user, is_field, territories)
 
 	inactive_item_codes = []
 	warehouses = []
@@ -256,6 +298,7 @@ def pull(since=None, customer_cursor=None, item_cursor=None):
 			"customers": customers,
 			"items": items,
 			"inactive_item_codes": inactive_item_codes,
+			"inactive_customers": inactive_customers,
 			"territories": territory_rows,
 			"customer_groups": customer_groups,
 			"price_lists": price_lists,
