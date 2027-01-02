@@ -51,14 +51,11 @@ has_permission = {
 	"Customer": "sfa_mobile.utils.sales_team.sales_team_has_permission",
 	"Sales Order": "sfa_mobile.utils.sales_team.sales_team_has_permission",
 	"Sales Invoice": "sfa_mobile.utils.sales_team.sales_team_has_permission",
+	"Expense Claim": "sfa_mobile.events.expense_claim_has_permission",
 }
 
 # Document Events
 # ---------------
-has_permission = {
-	"Expense Claim": "sfa_mobile.events.expense_claim_has_permission",
-}
-
 doc_events = {
 	"Employee Checkin": {
 		"before_insert": "sfa_mobile.events.employee_checkin_before_insert",
