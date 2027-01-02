@@ -399,6 +399,9 @@ def _deposit_rows(doc):
 			"amount": flt(row.amount),
 			"reference_no": row.reference_no,
 			"payment_entry": row.payment_entry,
+			"recorded_by": row.get("recorded_by"),
+			"reason": row.get("reason"),
+			"late_deposit_uuid": row.get("late_deposit_uuid"),
 		}
 		for row in doc.get("deposits") or []
 	]

@@ -11,7 +11,10 @@
   "mode_of_payment",
   "amount",
   "reference_no",
-  "payment_entry"
+  "payment_entry",
+  "recorded_by",
+  "reason",
+  "late_deposit_uuid"
  ],
  "fields": [
   {
@@ -43,6 +46,24 @@
    "fieldtype": "Link",
    "label": "Payment Entry",
    "options": "Payment Entry"
+  },
+  {
+   "fieldname": "recorded_by",
+   "fieldtype": "Link",
+   "label": "Dicatat Oleh",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "reason",
+   "fieldtype": "Small Text",
+   "label": "Alasan Setoran Susulan"
+  },
+  {
+   "fieldname": "late_deposit_uuid",
+   "fieldtype": "Data",
+   "label": "Late Deposit UUID",
+   "read_only": 1
   }
  ],
  "index_web_pages_for_search": 0,

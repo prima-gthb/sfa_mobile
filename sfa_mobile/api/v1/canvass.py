@@ -365,6 +365,74 @@ def session_close(name=None, deposited_amount=None, deposits=None, notes=None):
 	return success({"session": session_data(doc), "server_time": server_time()})
 
 
+@frappe.whitelist()
+def session_late_deposit(name=None, uuid=None, deposits=None, reason=None):
+	if not name or not frappe.db.exists("Canvass Session", name):
+		frappe.throw(_("Canvass Session tidak ditemukan."), frappe.DoesNotExistError)
+	uuid_value = str(uuid or "").strip()
+	if not uuid_value:
+		frappe.throw(_("uuid wajib diisi."), frappe.ValidationError)
+	reason_text = (reason or "").strip()
+	if not reason_text:
+		frappe.throw(_("Alasan setoran susulan wajib diisi."), frappe.ValidationError)
+	parsed_rows = _parse_deposits(deposits)
+	if not parsed_rows:
+		frappe.throw(_("Minimal satu setoran susulan diperlukan."), frappe.ValidationError)
+	for idx, row in enumerate(parsed_rows, start=1):
+		if not row.get("reference_no"):
+			frappe.throw(
+				_("Setoran susulan #{0}: reference_no wajib diisi.").format(idx),
+				frappe.ValidationError,
+			)
+	# Serialisasi permintaan bersamaan untuk sesi yang sama.
+	frappe.db.get_value("Canvass Session", name, "name", for_update=True)
+	doc = _load_reconcilable_session(name)
+	existing = next(
+		(
+			row
+			for row in doc.get("deposits") or []
+			if (row.get("late_deposit_uuid") or "").strip() == uuid_value
+		),
+		None,
+	)
+	if existing:
+		return exists(_late_deposit_payload(doc))
+	old_deposited = flt(doc.deposited_amount)
+	added_amount = round(sum(flt(row["amount"]) for row in parsed_rows), 2)
+	for row in parsed_rows:
+		doc.append(
+			"deposits",
+			{
+				**row,
+				"recorded_by": frappe.session.user,
+				"reason": reason_text,
+				"late_deposit_uuid": uuid_value,
+			},
+		)
+	doc.deposited_amount = round(old_deposited + added_amount, 2)
+	totals = apply_session_totals(doc)
+	doc.variance_amount = round(totals["cash_expected"] - doc.deposited_amount, 2)
+	with sfa_server_action("canvass_session", "late_deposit"):
+		doc.save()
+	return success(_late_deposit_payload(doc))
+
+
+def _late_deposit_payload(doc):
+	totals = compute_session_totals(doc)
+	deposited = flt(doc.deposited_amount)
+	variance = round(flt(totals["cash_expected"]) - deposited, 2)
+	overpaid = variance < -0.01
+	return {
+		"session": session_data(doc),
+		"deposited_amount": deposited,
+		"variance_amount": variance,
+		"overpaid": overpaid,
+		"overpayment_amount": round(abs(variance), 2) if overpaid else 0,
+		"requires_decision": overpaid,
+		"server_time": server_time(),
+	}
+
+
 def _load_reconcilable_session(name):
 	require_roles(ACCOUNTS_ROLES)
 	if not name or not frappe.db.exists("Canvass Session", name):

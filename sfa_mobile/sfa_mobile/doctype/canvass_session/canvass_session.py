@@ -1,7 +1,7 @@
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import cint, flt, now_datetime, nowdate
+from frappe.utils import cint, flt, getdate, now_datetime, nowdate
 
 from sfa_mobile.utils.native_fields import is_vehicle_warehouse_name
 
@@ -104,7 +104,7 @@ class CanvassSession(Document):
 			frappe.throw(_("Hanya Canvasser yang dapat membuka sesi canvass."), frappe.PermissionError)
 
 	def _validate_update(self, before, action):
-		if action not in ("close", "reconcile"):
+		if action not in ("close", "reconcile", "late_deposit"):
 			frappe.throw(
 				_("Canvass Session hanya dapat diubah melalui server."), frappe.PermissionError
 			)
@@ -129,6 +129,37 @@ class CanvassSession(Document):
 			from sfa_mobile.utils.canvass_credit import ensure_cash_canvass_settled
 
 			ensure_cash_canvass_settled(self.name)
+			return
+		if action == "late_deposit":
+			if before.status != "Closed" or self.status != "Closed":
+				frappe.throw(
+					_("Setoran susulan hanya untuk sesi berstatus Closed."),
+					frappe.ValidationError,
+				)
+			if frappe.session.user != "Administrator":
+				if "Accounts User" not in frappe.get_roles():
+					frappe.throw(
+						_("Hanya Accounts User yang dapat mencatat setoran susulan."),
+						frappe.PermissionError,
+					)
+				if frappe.session.user in (self.user, self.owner):
+					frappe.throw(
+						_("Pembuat sesi canvass tidak dapat mencatat setoran susulan miliknya sendiri."),
+						frappe.PermissionError,
+					)
+			for field in (
+				"closed_at",
+				"reconciled_by",
+				"reconciled_at",
+				"notes",
+				"reconcile_notes",
+			):
+				if self.get(field) != before.get(field):
+					frappe.throw(
+						_("Field {0} tidak dapat diubah melalui setoran susulan.").format(field),
+						frappe.ValidationError,
+					)
+			self._validate_late_deposit_append(before)
 			return
 		if before.status != "Closed" or self.status != "Reconciled":
 			frappe.throw(
@@ -156,3 +187,58 @@ class CanvassSession(Document):
 		from sfa_mobile.utils.canvass_credit import ensure_cash_canvass_settled
 
 		ensure_cash_canvass_settled(self.name)
+	def _validate_late_deposit_append(self, before):
+		old_rows = before.get("deposits") or []
+		new_rows = self.get("deposits") or []
+		if len(new_rows) < len(old_rows):
+			frappe.throw(
+				_("Baris setoran lama tidak boleh dihapus."), frappe.ValidationError
+			)
+		for old_row, new_row in zip(old_rows, new_rows):
+			if not _deposit_row_equal(old_row, new_row):
+				frappe.throw(
+					_("Baris setoran lama tidak boleh diubah."), frappe.ValidationError
+				)
+		for row in new_rows[len(old_rows) :]:
+			if (row.get("recorded_by") or "").strip() != frappe.session.user and frappe.session.user != "Administrator":
+				frappe.throw(
+					_("Pencatat setoran susulan harus pengguna yang melakukan aksi."),
+					frappe.ValidationError,
+				)
+			if not (row.get("reason") or "").strip():
+				frappe.throw(
+					_("Alasan setoran susulan wajib diisi."), frappe.ValidationError
+				)
+			if not (row.get("reference_no") or "").strip():
+				frappe.throw(
+					_("Referensi setoran susulan wajib diisi."), frappe.ValidationError
+				)
+			if not (row.get("late_deposit_uuid") or "").strip():
+				frappe.throw(
+					_("UUID setoran susulan wajib diisi."), frappe.ValidationError
+				)
+
+
+def _deposit_row_equal(old_row, new_row):
+	if abs(flt(old_row.get("amount")) - flt(new_row.get("amount"))) > 0.0001:
+		return False
+	old_date = old_row.get("deposit_date")
+	new_date = new_row.get("deposit_date")
+	if (str(getdate(old_date)) if old_date else None) != (
+		str(getdate(new_date)) if new_date else None
+	):
+		return False
+	for field in (
+		"mode_of_payment",
+		"reference_no",
+		"payment_entry",
+		"recorded_by",
+		"reason",
+		"late_deposit_uuid",
+	):
+		old_value = (str(old_row.get(field)).strip() or None) if old_row.get(field) else None
+		new_value = (str(new_row.get(field)).strip() or None) if new_row.get(field) else None
+		if old_value != new_value:
+			return False
+	return True
+

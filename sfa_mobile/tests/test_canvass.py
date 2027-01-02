@@ -9,6 +9,7 @@ from sfa_mobile.api.v1 import canvass as canvass_api
 from sfa_mobile.api.v1 import order as order_api
 from sfa_mobile.api.v1 import sync as sync_api
 from sfa_mobile.utils.canvass_credit import CanvassCreditError
+from sfa_mobile.utils.context import sfa_server_action
 from sfa_mobile.tests.base import SFATestCase, sync_owner_fields
 
 
@@ -957,6 +958,249 @@ class SFACanvassTestCase(SFATestCase):
 			frappe.db.get_value("Canvass Session", session, "status"),
 			"Closed",
 		)
+
+	def test_late_deposit_on_closed_session_recalculates_and_reconciles(self):
+		session = self._open_session(opening_cash=10000)
+		frappe.set_user(self.user_canvasser)
+		closed = canvass_api.session_close(
+			name=session,
+			deposited_amount=9000,
+			deposits=[
+				{
+					"deposit_date": self.today,
+					"mode_of_payment": "Cash",
+					"amount": 9000,
+					"reference_no": "DEP-1",
+				}
+			],
+		)["data"]["session"]
+		self.assertAlmostEqual(closed["variance_amount"], 1000.0, places=2)
+
+		frappe.set_user(self.user_accounts)
+		preview = canvass_api.session_reconcile_preview(name=session)["data"]["preview"]
+		self.assertTrue(preview["has_variance"])
+		self.assertFalse(preview["ready"])
+		with self.assertRaises(frappe.ValidationError):
+			canvass_api.session_reconcile(name=session)
+		payment_before = frappe.db.count("Payment Entry")
+		journal_before = frappe.db.count("Journal Entry")
+
+		late_uuid = str(uuid.uuid4())
+		payload = {
+			"uuid": late_uuid,
+			"reason": "Setoran kurang, diselesaikan susulan",
+			"deposits": [
+				{
+					"deposit_date": self.today,
+					"mode_of_payment": "Cash",
+					"amount": 1000,
+					"reference_no": "DEP-2",
+				}
+			],
+		}
+		result = canvass_api.session_late_deposit(name=session, **payload)
+		self.assertEqual(result["status"], "success")
+		data = result["data"]
+		self.assertAlmostEqual(data["deposited_amount"], 10000.0, places=2)
+		self.assertAlmostEqual(data["variance_amount"], 0.0, places=2)
+		self.assertFalse(data["overpaid"])
+		self.assertFalse(data["requires_decision"])
+		deposits = data["session"]["deposits"]
+		self.assertEqual(len(deposits), 2)
+		old_row, new_row = deposits
+		self.assertAlmostEqual(old_row["amount"], 9000.0, places=2)
+		self.assertEqual(old_row["reference_no"], "DEP-1")
+		self.assertFalse(old_row["recorded_by"])
+		self.assertFalse(old_row["reason"])
+		self.assertAlmostEqual(new_row["amount"], 1000.0, places=2)
+		self.assertEqual(new_row["reference_no"], "DEP-2")
+		self.assertEqual(new_row["recorded_by"], self.user_accounts)
+		self.assertEqual(new_row["reason"], "Setoran kurang, diselesaikan susulan")
+		self.assertEqual(new_row["late_deposit_uuid"], late_uuid)
+		self.assertEqual(str(getdate(new_row["deposit_date"])), str(getdate(self.today)))
+		self.assertEqual(frappe.db.count("Payment Entry"), payment_before)
+		self.assertEqual(frappe.db.count("Journal Entry"), journal_before)
+
+		replay = canvass_api.session_late_deposit(name=session, **payload)
+		self.assertEqual(replay["status"], "exists")
+		self.assertEqual(len(replay["data"]["session"]["deposits"]), 2)
+		self.assertAlmostEqual(replay["data"]["deposited_amount"], 10000.0, places=2)
+
+		preview = canvass_api.session_reconcile_preview(name=session)["data"]["preview"]
+		self.assertTrue(preview["ready"])
+		reconciled = canvass_api.session_reconcile(name=session)["data"]["session"]
+		self.assertEqual(reconciled["status"], "Reconciled")
+		with self.assertRaises(frappe.ValidationError):
+			canvass_api.session_late_deposit(
+				name=session,
+				uuid=str(uuid.uuid4()),
+				reason="Terlambat",
+				deposits=[
+					{
+						"deposit_date": self.today,
+						"mode_of_payment": "Cash",
+						"amount": 100,
+						"reference_no": "DEP-X",
+					}
+				],
+			)
+
+	def test_late_deposit_permissions_and_old_rows_immutable(self):
+		session = self._open_session(opening_cash=10000)
+		frappe.set_user(self.user_canvasser)
+		canvass_api.session_close(
+			name=session,
+			deposited_amount=9000,
+			deposits=[
+				{
+					"deposit_date": self.today,
+					"mode_of_payment": "Cash",
+					"amount": 9000,
+					"reference_no": "DEP-1",
+				}
+			],
+		)
+		kwargs = {
+			"name": session,
+			"uuid": str(uuid.uuid4()),
+			"reason": "Koreksi setoran",
+			"deposits": [
+				{
+					"deposit_date": self.today,
+					"mode_of_payment": "Cash",
+					"amount": 1000,
+					"reference_no": "DEP-2",
+				}
+			],
+		}
+		with self.assertRaises(frappe.PermissionError):
+			canvass_api.session_late_deposit(**kwargs)
+		frappe.set_user(self.user_manager_a)
+		with self.assertRaises(frappe.PermissionError):
+			canvass_api.session_late_deposit(**kwargs)
+		frappe.set_user(self.user_stock)
+		with self.assertRaises(frappe.PermissionError):
+			canvass_api.session_late_deposit(**kwargs)
+
+		frappe.set_user("Administrator")
+		user_doc = frappe.get_doc("User", self.user_canvasser)
+		user_doc.add_roles("Accounts User")
+		try:
+			frappe.set_user(self.user_canvasser)
+			with self.assertRaises(frappe.PermissionError):
+				canvass_api.session_late_deposit(**kwargs)
+		finally:
+			frappe.set_user("Administrator")
+			user_doc.reload()
+			user_doc.remove_roles("Accounts User")
+
+		frappe.set_user(self.user_accounts)
+		with self.assertRaises(frappe.ValidationError):
+			canvass_api.session_late_deposit(
+				name=session,
+				uuid=str(uuid.uuid4()),
+				reason="Tanpa referensi",
+				deposits=[
+					{
+						"deposit_date": self.today,
+						"mode_of_payment": "Cash",
+						"amount": 1000,
+					}
+				],
+			)
+		with self.assertRaises(frappe.ValidationError):
+			canvass_api.session_late_deposit(
+				name=session,
+				uuid=str(uuid.uuid4()),
+				reason="",
+				deposits=[
+					{
+						"deposit_date": self.today,
+						"mode_of_payment": "Cash",
+						"amount": 1000,
+						"reference_no": "DEP-2",
+					}
+				],
+			)
+		canvass_api.session_late_deposit(**kwargs)
+
+		doc = frappe.get_doc("Canvass Session", session)
+		doc.deposits[0].amount = 5000
+		doc.deposited_amount = 6000
+		with sfa_server_action("canvass_session", "late_deposit"):
+			with self.assertRaises(frappe.ValidationError):
+				doc.save()
+
+		doc = frappe.get_doc("Canvass Session", session)
+		doc.remove(doc.deposits[0])
+		doc.deposited_amount = 1000
+		with sfa_server_action("canvass_session", "late_deposit"):
+			with self.assertRaises(frappe.ValidationError):
+				doc.save()
+
+		open_session = self._open_session(opening_cash=5000)
+		frappe.set_user(self.user_accounts)
+		with self.assertRaises(frappe.ValidationError):
+			canvass_api.session_late_deposit(
+				name=open_session,
+				uuid=str(uuid.uuid4()),
+				reason="Sesi masih Open",
+				deposits=[
+					{
+						"deposit_date": self.today,
+						"mode_of_payment": "Cash",
+						"amount": 1000,
+						"reference_no": "DEP-OPEN",
+					}
+				],
+			)
+
+	def test_late_deposit_overpayment_reported_not_auto_resolved(self):
+		session = self._open_session(opening_cash=10000)
+		frappe.set_user(self.user_canvasser)
+		canvass_api.session_close(
+			name=session,
+			deposited_amount=9000,
+			deposits=[
+				{
+					"deposit_date": self.today,
+					"mode_of_payment": "Cash",
+					"amount": 9000,
+					"reference_no": "DEP-1",
+				}
+			],
+		)
+		frappe.set_user(self.user_accounts)
+		payment_before = frappe.db.count("Payment Entry")
+		journal_before = frappe.db.count("Journal Entry")
+		result = canvass_api.session_late_deposit(
+			name=session,
+			uuid=str(uuid.uuid4()),
+			reason="Setoran berlebih belum diputuskan",
+			deposits=[
+				{
+					"deposit_date": self.today,
+					"mode_of_payment": "Cash",
+					"amount": 3000,
+					"reference_no": "DEP-OVER",
+				}
+			],
+		)
+		self.assertEqual(result["status"], "success")
+		data = result["data"]
+		self.assertAlmostEqual(data["deposited_amount"], 12000.0, places=2)
+		self.assertAlmostEqual(data["variance_amount"], -2000.0, places=2)
+		self.assertTrue(data["overpaid"])
+		self.assertTrue(data["requires_decision"])
+		self.assertAlmostEqual(data["overpayment_amount"], 2000.0, places=2)
+		self.assertEqual(data["session"]["status"], "Closed")
+		self.assertEqual(frappe.db.count("Payment Entry"), payment_before)
+		self.assertEqual(frappe.db.count("Journal Entry"), journal_before)
+		preview = canvass_api.session_reconcile_preview(name=session)["data"]["preview"]
+		self.assertTrue(preview["has_variance"])
+		self.assertFalse(preview["ready"])
+		with self.assertRaises(frappe.ValidationError):
+			canvass_api.session_reconcile(name=session)
 
 	def _stock_return(self, session, qty):
 		frappe.set_user(self.user_stock)
