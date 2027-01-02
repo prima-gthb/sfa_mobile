@@ -73,6 +73,7 @@ PERMISSION_CHANGES = [
 	("Employee Checkin", "Sales User", 1, {"read": 1, "create": 1, "write": 0, "delete": 0}),
 	("Employee Checkin", "Canvasser", 1, {"read": 1, "create": 1, "write": 0, "delete": 0}),
 	("Employee Checkin", "Sales Manager", 0, {"read": 1}),
+	("Employee Checkin", "Employee", 0, {"write": 0, "delete": 0}),
 	("Expense Claim", "Sales Manager", 0, {"read": 1, "write": 1, "submit": 1}),
 ]
 
