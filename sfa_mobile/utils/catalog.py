@@ -573,14 +573,25 @@ def get_inactive_item_codes(limit=5000):
 	return list(rows)
 
 
-def get_item_list_for_sync(limit=1000):
+def item_cursor_filter(cursor):
+	if not cursor:
+		return None
+	return [
+		["modified", ">", cursor["modified"]],
+		"or",
+		[["modified", "=", cursor["modified"]], "and", ["name", ">", cursor["name"]]],
+	]
+
+
+def get_item_list_for_sync(limit=1000, cursor=None):
 	# Include disabled items so mobile caches receive deactivations, including incremental pulls.
 	items = frappe.get_all(
 		"Item",
 		filters={"is_sales_item": 1},
-		fields=ITEM_SYNC_FIELDS,
+		or_filters=[item_cursor_filter(cursor)] if cursor else None,
+		fields=[*ITEM_SYNC_FIELDS, "modified"],
 		limit=limit,
-		order_by="item_name asc",
+		order_by="modified asc, name asc",
 	)
 	item_names = [row.name for row in items]
 	barcodes = get_item_barcodes(item_names)

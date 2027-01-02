@@ -3,7 +3,7 @@ import uuid as uuidlib
 
 import frappe
 from frappe import _
-from frappe.utils import cint, flt, now_datetime, strip_html
+from frappe.utils import cint, flt, get_datetime, now_datetime, strip_html
 
 from sfa_mobile.api.v1 import attendance as attendance_api
 from sfa_mobile.api.v1 import billing as billing_api
@@ -28,6 +28,7 @@ from sfa_mobile.utils.sales_team import attach_sales_person
 
 FIELD_ROLES = ("Sales User", "Canvasser")
 LIST_ROLES = ("Sales User", "Canvasser", "Sales Manager")
+ITEM_SYNC_PAGE_SIZE = 1000
 
 CUSTOMER_SYNC_FIELDS = [
 	"name",
@@ -102,8 +103,89 @@ def _recent_orders(ctx, roles):
 		return []
 
 
+def _decode_cursor(raw, label):
+	if not raw:
+		return None
+	if isinstance(raw, dict):
+		data = raw
+	else:
+		try:
+			data = json.loads(raw)
+		except (TypeError, ValueError):
+			frappe.throw(_("Cursor {0} tidak valid.").format(label), frappe.ValidationError)
+	if not isinstance(data, dict):
+		frappe.throw(_("Cursor {0} tidak valid.").format(label), frappe.ValidationError)
+	modified_raw = data.get("modified")
+	name = str(data.get("name") or "").strip()
+	if not modified_raw or not name:
+		frappe.throw(_("Cursor {0} tidak valid.").format(label), frappe.ValidationError)
+	try:
+		modified = get_datetime(modified_raw)
+	except Exception:
+		frappe.throw(_("Cursor {0} tidak valid.").format(label), frappe.ValidationError)
+	return {"modified": modified, "name": name}
+
+
+def _encode_cursor(row):
+	if not row:
+		return None
+	name = row.get("name")
+	modified = row.get("modified")
+	if not name or not modified:
+		return None
+	return json.dumps(
+		{"modified": get_datetime(modified).isoformat(sep=" "), "name": str(name)}
+	)
+
+
+def _cursor_filter(cursor):
+	if not cursor:
+		return None
+	return [
+		["modified", ">", cursor["modified"]],
+		"or",
+		[["modified", "=", cursor["modified"]], "and", ["name", ">", cursor["name"]]],
+	]
+
+
+def _next_cursor(page, raw_cursor):
+	if page:
+		return _encode_cursor(page[-1])
+	return raw_cursor if isinstance(raw_cursor, str) and raw_cursor else None
+
+
+def _pull_customers(ctx, user, is_field, territories, since, page_size, position):
+	if is_field:
+		customer_filters = {"disabled": 0, "territory": ["in", territories]}
+	elif user != "Administrator":
+		customer_filters = {"disabled": 0}
+		require_user_permissions("Sales Person")
+	else:
+		customer_filters = {"disabled": 0}
+	if since:
+		customer_filters["modified"] = [">", parse_client_datetime(since)]
+	rows = frappe.get_list(
+		"Customer",
+		filters=customer_filters,
+		or_filters=[_cursor_filter(position)] if position else None,
+		fields=CUSTOMER_SYNC_FIELDS,
+		order_by="modified asc, name asc",
+		limit_page_length=page_size + 1,
+	)
+	has_more = len(rows) > page_size
+	page = rows[:page_size]
+	attach_sales_person("Customer", page)
+	return page, has_more
+
+
+def _pull_items(position):
+	rows = get_item_list_for_sync(limit=ITEM_SYNC_PAGE_SIZE + 1, cursor=position)
+	has_more = len(rows) > ITEM_SYNC_PAGE_SIZE
+	return rows[:ITEM_SYNC_PAGE_SIZE], has_more
+
+
 @frappe.whitelist()
-def pull(since=None):
+def pull(since=None, customer_cursor=None, item_cursor=None):
 	require_roles(LIST_ROLES)
 	user = frappe.session.user
 	ctx = get_user_context()
@@ -111,6 +193,9 @@ def pull(since=None):
 	is_field = bool(roles & set(FIELD_ROLES))
 	settings = safe_settings()
 	page_size = min(max(cint(settings.get("sync_page_size")) or 200, 1), 1000)
+	customer_position = _decode_cursor(customer_cursor, "outlet")
+	item_position = _decode_cursor(item_cursor, "item")
+	first_page = not customer_cursor and not item_cursor
 
 	territories = ctx["territories"]
 	if territories is None:
@@ -118,41 +203,48 @@ def pull(since=None):
 	elif is_field and not territories:
 		territories = require_user_permissions("Territory")
 
-	customer_filters = {"disabled": 0}
-	if since:
-		customer_filters["modified"] = [">", parse_client_datetime(since)]
-	if is_field:
-		customer_filters["territory"] = ["in", territories]
-	elif user != "Administrator":
-		require_user_permissions("Sales Person")
-
-	customers = frappe.get_list(
-		"Customer",
-		filters=customer_filters,
-		fields=CUSTOMER_SYNC_FIELDS,
-		order_by="modified asc",
-		limit_page_length=page_size,
+	customers, customers_has_more = _pull_customers(
+		ctx, user, is_field, territories, since, page_size, customer_position
 	)
-	attach_sales_person("Customer", customers)
+	items, items_has_more = _pull_items(item_position)
 
-	items = get_item_list_for_sync(limit=1000)
-	inactive_item_codes = get_inactive_item_codes(limit=5000)
-	warehouses = get_allowed_warehouses(require=False, ctx=ctx)
-	stock_snapshot = _stock_snapshot([row.name for row in items], warehouses)
-	pricing_rules = frappe.get_all(
-		"Pricing Rule",
-		filters={"disable": 0, "selling": 1},
-		fields=PRICING_RULE_FIELDS,
-		limit=200,
-	)
+	inactive_item_codes = []
+	warehouses = []
+	stock_snapshot = []
+	pricing_rules = []
 	territory_rows = []
-	if territories:
-		territory_rows = frappe.get_all(
-			"Territory",
-			filters={"name": ["in", territories]},
-			fields=["name", "parent_territory", "is_group"],
-			limit=500,
+	customer_groups = []
+	price_lists = []
+	sales_orders = []
+	if first_page:
+		inactive_item_codes = get_inactive_item_codes(limit=5000)
+		warehouses = get_allowed_warehouses(require=False, ctx=ctx)
+		stock_snapshot = _stock_snapshot([row.name for row in items], warehouses)
+		pricing_rules = frappe.get_all(
+			"Pricing Rule",
+			filters={"disable": 0, "selling": 1},
+			fields=PRICING_RULE_FIELDS,
+			limit=200,
 		)
+		if territories:
+			territory_rows = frappe.get_all(
+				"Territory",
+				filters={"name": ["in", territories]},
+				fields=["name", "parent_territory", "is_group"],
+				limit=500,
+			)
+		customer_groups = frappe.get_all(
+			"Customer Group",
+			fields=["name", "parent_customer_group", "is_group"],
+			limit=200,
+		)
+		price_lists = frappe.get_all(
+			"Price List",
+			filters={"selling": 1, "enabled": 1},
+			fields=["name", "currency"],
+			limit=100,
+		)
+		sales_orders = _recent_orders(ctx, roles)
 
 	return success(
 		{
@@ -165,21 +257,17 @@ def pull(since=None):
 			"items": items,
 			"inactive_item_codes": inactive_item_codes,
 			"territories": territory_rows,
-			"customer_groups": frappe.get_all(
-				"Customer Group",
-				fields=["name", "parent_customer_group", "is_group"],
-				limit=200,
-			),
-			"price_lists": frappe.get_all(
-				"Price List",
-				filters={"selling": 1, "enabled": 1},
-				fields=["name", "currency"],
-				limit=100,
-			),
+			"customer_groups": customer_groups,
+			"price_lists": price_lists,
 			"warehouses": warehouses,
 			"stock_snapshot": stock_snapshot,
 			"pricing_rules": pricing_rules,
-			"sales_orders": _recent_orders(ctx, roles),
+			"sales_orders": sales_orders,
+			"has_more": customers_has_more or items_has_more,
+			"customers_has_more": customers_has_more,
+			"items_has_more": items_has_more,
+			"next_customer_cursor": _next_cursor(customers, customer_cursor),
+			"next_item_cursor": _next_cursor(items, item_cursor),
 			"counts": {
 				"customers": len(customers),
 				"items": len(items),
