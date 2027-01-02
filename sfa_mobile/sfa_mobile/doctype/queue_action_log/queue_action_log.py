@@ -58,20 +58,18 @@ class QueueActionLog(Document):
 			self.decision_reason = reason
 			return
 		if self.name and decision_attempt:
-			frappe.db.get_value("Queue Action Log", self.name, "name", for_update=True)
 			current = frappe.db.get_value(
 				"Queue Action Log",
 				self.name,
 				["decision", "decision_reference", "decision_reason", "review_closed"],
 				as_dict=True,
+				for_update=True,
 			)
 			if current:
 				cur_decision = (current.decision or "").strip()
 				cur_reference = (current.decision_reference or "").strip()
 				cur_reason = (current.decision_reason or "").strip()
-				if cint(current.review_closed) or cint(
-					frappe.db.get_value("Queue Action Log", self.name, "review_closed") or 0
-				):
+				if cint(current.review_closed):
 					frappe.throw(
 						_(
 							"Log Review sudah ditutup karena transaksi berhasil dikirim ulang; "

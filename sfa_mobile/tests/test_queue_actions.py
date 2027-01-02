@@ -1,11 +1,14 @@
 import json
 import uuid
+from contextlib import contextmanager
 
 import frappe
+from frappe.tests import IntegrationTestCase
 from frappe.utils import now_datetime
 
 from sfa_mobile.api.v1 import sync as sync_api
 from sfa_mobile.tests.base import SFATestCase, sync_owner_fields
+from sfa_mobile.utils.queue_actions import review_log_for_transaction
 
 
 class TestQueueActionLog(SFATestCase):
@@ -530,3 +533,121 @@ class TestQueueActionLog(SFATestCase):
 		self.assertEqual(
 			frappe.db.count("Queue Action Log", {"transaction_uuid": op_uuid}), 1
 		)
+
+
+class TestQueueDecisionConcurrency(IntegrationTestCase):
+	@contextmanager
+	def _second_connection(self):
+		current = frappe.local.db
+		frappe.connect(set_admin_as_user=False)
+		second = frappe.local.db
+		frappe.local.db = current
+		try:
+			frappe.local.db = second
+			yield
+		finally:
+			frappe.local.db = current
+			second.rollback()
+			second.close()
+
+	def _make_review_log(self, suffix):
+		doc = frappe.get_doc(
+			{
+				"doctype": "Queue Action Log",
+				"action_uuid": str(uuid.uuid4()),
+				"action_type": "Review",
+				"transaction_type": "payment_entry_draft",
+				"transaction_uuid": f"race-{suffix}-{uuid.uuid4().hex[:8]}",
+				"user": "Administrator",
+				"acted_at": now_datetime(),
+				"reason": "Sesi canvass sudah ditutup.",
+				"local_payload": json.dumps({"uuid": "race"}),
+			}
+		)
+		doc.insert(ignore_permissions=True)
+		frappe.db.commit()
+		self.addCleanup(self._delete_review_log, doc.name)
+		return doc
+
+	def _delete_review_log(self, name):
+		frappe.set_user("Administrator")
+		if frappe.db.exists("Queue Action Log", name):
+			frappe.delete_doc("Queue Action Log", name, ignore_permissions=True, force=True)
+		frappe.db.commit()
+
+	def test_locked_review_lookup_reads_latest_decision(self):
+		log = self._make_review_log("lookup")
+		frappe.set_user("Administrator")
+		with self.primary_connection():
+			initial = review_log_for_transaction(
+				"payment_entry_draft", log.transaction_uuid
+			)
+			self.assertFalse(initial.get("decision"))
+			with self._second_connection():
+				frappe.db.set_value(
+					"Queue Action Log",
+					log.name,
+					{
+						"decision": "Ditolak",
+						"decision_reference": "REF-RACE",
+						"decision_reason": "Keputusan supervisor lain",
+						"decided_by": "Administrator",
+						"decided_at": now_datetime(),
+					},
+					update_modified=False,
+				)
+				frappe.db.commit()
+			locked = review_log_for_transaction(
+				"payment_entry_draft", log.transaction_uuid, lock=True
+			)
+			self.assertEqual(locked.get("decision"), "Ditolak")
+			self.assertEqual(locked.get("decision_reference"), "REF-RACE")
+			frappe.db.rollback()
+
+	def test_decision_validation_sees_concurrent_review_closed(self):
+		log = self._make_review_log("closed")
+		frappe.set_user("Administrator")
+		with self.primary_connection():
+			doc = frappe.get_doc("Queue Action Log", log.name)
+			doc._doc_before_save = frappe.get_doc("Queue Action Log", log.name)
+			with self._second_connection():
+				frappe.db.set_value(
+					"Queue Action Log",
+					log.name,
+					{"review_closed": 1, "review_closed_at": now_datetime()},
+					update_modified=False,
+				)
+				frappe.db.commit()
+			doc.decision = "Ditolak"
+			doc.decision_reference = "REF-CLOSED"
+			doc.decision_reason = "Keputusan bersamaan dengan push"
+			with self.assertRaises(frappe.ValidationError):
+				doc.validate()
+			frappe.db.rollback()
+
+	def test_decision_validation_sees_concurrent_decision(self):
+		log = self._make_review_log("decision")
+		frappe.set_user("Administrator")
+		with self.primary_connection():
+			doc = frappe.get_doc("Queue Action Log", log.name)
+			doc._doc_before_save = frappe.get_doc("Queue Action Log", log.name)
+			with self._second_connection():
+				frappe.db.set_value(
+					"Queue Action Log",
+					log.name,
+					{
+						"decision": "Sudah Dicatat",
+						"decision_reference": "REF-OTHER",
+						"decision_reason": "Keputusan lain",
+						"decided_by": "Administrator",
+						"decided_at": now_datetime(),
+					},
+					update_modified=False,
+				)
+				frappe.db.commit()
+			doc.decision = "Ditolak"
+			doc.decision_reference = "REF-MINE"
+			doc.decision_reason = "Keputusan saya"
+			with self.assertRaises(frappe.ValidationError):
+				doc.validate()
+			frappe.db.rollback()

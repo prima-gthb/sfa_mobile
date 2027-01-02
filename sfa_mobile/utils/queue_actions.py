@@ -148,9 +148,6 @@ def review_log_for_transaction(transaction_type, transaction_uuid, lock=False):
 	)
 	if not names:
 		return None
-	if lock:
-		for name in names:
-			frappe.db.get_value("Queue Action Log", name, "name", for_update=True)
 	fields = [
 		"name",
 		"action_uuid",
@@ -166,6 +163,18 @@ def review_log_for_transaction(transaction_type, transaction_uuid, lock=False):
 		"review_closed_at",
 		"user",
 	]
+	if lock:
+		for name in names:
+			row = frappe.db.get_value(
+				"Queue Action Log",
+				name,
+				fields,
+				as_dict=True,
+				for_update=True,
+			)
+			if row:
+				return row
+		return None
 	for name in names:
 		row = frappe.db.get_value("Queue Action Log", name, fields, as_dict=True)
 		if row:
