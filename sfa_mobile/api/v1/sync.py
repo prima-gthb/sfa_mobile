@@ -220,18 +220,37 @@ def _inactive_customers(user, is_field, territories, limit=5000):
 
 	allowed = _applicable_sales_person_docs(user, "Customer")
 	if not allowed:
-		return []
-	names = parents_for_sales_persons("Customer", allowed, limit=limit * 4)
-	if not names:
-		return []
-	rows = frappe.get_all(
-		"Customer",
-		filters={"name": ["in", names]},
-		or_filters=or_filters,
-		pluck="name",
-		limit=limit,
+		# Tanpa User Permission Sales Person, outlet nonaktif tetap harus dikirim
+		# agar cache lama ikut terhapus.
+		rows = frappe.get_list(
+			"Customer",
+			or_filters=[["disabled", "=", 1]],
+			pluck="name",
+			limit=limit,
+		)
+		return [name for name in rows if name]
+	inactive = set()
+	in_territory_names = set()
+	if territories:
+		for row in frappe.get_all(
+			"Customer",
+			filters={"territory": ["in", territories]},
+			fields=["name", "disabled"],
+			limit=limit,
+		):
+			in_territory_names.add(row.name)
+			if cint(row.disabled):
+				inactive.add(row.name)
+	in_scope_by_sales = set(
+		parents_for_sales_persons("Customer", allowed, limit=limit * 4)
 	)
-	return [name for name in rows if name]
+	# Outlet dalam territory yang sales person-nya sudah tidak diizinkan lagi
+	# (mis. pindah sales) ikut ditandai nonaktif.
+	inactive.update(in_territory_names - in_scope_by_sales)
+	# Outlet di luar territory yang masih terkait sales person diizinkan
+	# (mis. territory dipindah) tetap ditandai agar terhapus dari cache.
+	inactive.update(in_scope_by_sales - in_territory_names)
+	return sorted(name for name in inactive if name)[:limit]
 
 
 def _pull_items(position):

@@ -454,6 +454,63 @@ class TestSyncApi(SFATestCase):
 				"Customer", self.customer_a2, "territory", self.territory_a, update_modified=False
 			)
 
+	def test_pull_inactive_when_customer_moves_sales_person(self):
+		frappe.set_user("Administrator")
+		row_name = frappe.db.get_value(
+			"Sales Team",
+			{
+				"parent": self.customer_a1,
+				"parenttype": "Customer",
+				"parentfield": "sales_team",
+			},
+			"name",
+		)
+		frappe.db.set_value(
+			"Sales Team", row_name, "sales_person", self.sp_sales2, update_modified=False
+		)
+		try:
+			frappe.set_user(self.user_sales1)
+			pull = sync_api.pull()["data"]
+			active_names = {row["name"] for row in pull["customers"]}
+			inactive = set(pull["inactive_customers"])
+			self.assertNotIn(self.customer_a1, active_names)
+			self.assertIn(self.customer_a1, inactive)
+			self.assertIn(self.customer_a3, active_names)
+			self.assertNotIn(self.customer_a3, inactive)
+			self.assertNotIn(self.customer_b1, inactive)
+		finally:
+			frappe.set_user("Administrator")
+			frappe.db.set_value(
+				"Sales Team",
+				row_name,
+				"sales_person",
+				self.sp_sales1,
+				update_modified=False,
+			)
+
+	def test_pull_inactive_for_user_without_sales_person_permission(self):
+		user = self._make_user("no_sp", ["Sales User"])
+		self._add_user_permission(user, "Territory", self.territory_a)
+		frappe.set_user("Administrator")
+		frappe.db.set_value(
+			"Customer", self.customer_a1, "disabled", 1, update_modified=False
+		)
+		try:
+			frappe.set_user(user)
+			pull = sync_api.pull()["data"]
+			active_names = {row["name"] for row in pull["customers"]}
+			inactive = set(pull["inactive_customers"])
+			self.assertNotIn(self.customer_a1, active_names)
+			self.assertIn(self.customer_a1, inactive)
+			self.assertIn(self.customer_a3, active_names)
+			self.assertNotIn(self.customer_a3, inactive)
+			self.assertNotIn(self.customer_b1, inactive)
+		finally:
+			frappe.set_user("Administrator")
+			frappe.db.set_value(
+				"Customer", self.customer_a1, "disabled", 0, update_modified=False
+			)
+
 	def test_push_attendance_operations_with_device_time(self):
 		frappe.set_user(self.user_sales1)
 		in_uuid = str(uuid.uuid4())
