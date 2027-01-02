@@ -1,6 +1,7 @@
 import time
 import uuid
 from datetime import timedelta
+from io import BytesIO
 
 import frappe
 from frappe.utils import add_to_date, get_datetime, now_datetime
@@ -150,6 +151,69 @@ class TestAttendanceApi(SFATestCase):
 		for key, value in values.items():
 			doc.set(key, value)
 		doc.save()
+
+	def _upload_via_handler(self, is_private, filename):
+		from PIL import Image
+		from werkzeug.test import EnvironBuilder
+		from werkzeug.wrappers import Request
+
+		from frappe.app import make_form_dict
+		from frappe.handler import upload_file
+
+		buffer = BytesIO()
+		Image.new("RGB", (12, 12), (30, 60, 90)).save(buffer, format="JPEG")
+		builder = EnvironBuilder(
+			method="POST",
+			path="/api/method/upload_file",
+			base_url="http://localhost",
+			data={
+				"is_private": str(is_private),
+				"file": (BytesIO(buffer.getvalue() + bytes([is_private])), filename),
+			},
+			content_type="multipart/form-data",
+		)
+		previous_request = getattr(frappe.local, "request", None)
+		previous_form = getattr(frappe.local, "form_dict", None)
+		frappe.local.request = Request(builder.get_environ())
+		make_form_dict(frappe.local.request)
+		try:
+			return upload_file()
+		finally:
+			if previous_request is not None:
+				frappe.local.request = previous_request
+			elif hasattr(frappe.local, "request"):
+				del frappe.local.request
+			if previous_form is not None:
+				frappe.local.form_dict = previous_form
+
+	def test_attendance_upload_file_private_flag_is_enforced(self):
+		self._clear_checkins()
+		frappe.set_user(self.user_sales1)
+		public_file = self._upload_via_handler(0, "attendance_public_dbg.jpg")
+		self.assertEqual(public_file.is_private, 0)
+		self.assertTrue(public_file.file_url.startswith("/files/"))
+		with self.assertRaises(frappe.ValidationError) as public_error:
+			attendance_api.checkin(
+				latitude=-5.14,
+				longitude=119.43,
+				accuracy=8,
+				device_id="dev-upload-public",
+				photo=public_file.file_url,
+			)
+		self.assertIn("File privat", str(public_error.exception))
+
+		private_file = self._upload_via_handler(1, "attendance_private_dbg.jpg")
+		self.assertEqual(private_file.is_private, 1)
+		self.assertTrue(private_file.file_url.startswith("/private/files/"))
+		checkin = attendance_api.checkin(
+			latitude=-5.14,
+			longitude=119.43,
+			accuracy=8,
+			device_id="dev-upload-private",
+			photo=private_file.file_url,
+		)
+		self.assertEqual(checkin["status"], "success")
+		self.assertEqual(checkin["data"]["custom_sfa_photo"], private_file.file_url)
 
 	def test_offline_attendance_records_skew_late_sync_and_review(self):
 		self._clear_checkins()
