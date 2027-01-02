@@ -8,6 +8,7 @@ from sfa_mobile.utils.dates import parse_client_datetime
 from sfa_mobile.utils.geo import validate_coordinates
 from sfa_mobile.utils.hrms import ensure_shift_assignment
 from sfa_mobile.utils.response import exists, success
+from sfa_mobile.utils.queue_actions import guard_queue_decision
 
 FIELD_ROLES = ("Sales User", "Canvasser")
 
@@ -83,6 +84,7 @@ def status():
 
 
 @frappe.whitelist()
+@guard_queue_decision("attendance_checkin")
 def checkin(
 	latitude=None,
 	longitude=None,
@@ -128,6 +130,7 @@ def checkin(
 
 
 @frappe.whitelist()
+@guard_queue_decision("attendance_checkout")
 def checkout(
 	latitude=None,
 	longitude=None,

@@ -55,6 +55,7 @@ from sfa_mobile.utils.taxes import (
 	apply_sales_taxes_to_document,
 	tax_config_from_reference,
 )
+from sfa_mobile.utils.queue_actions import guard_queue_decision
 
 CANVASS_ROLES = ("Canvasser",)
 CANVASS_READ_ROLES = ("Canvasser", "Sales Manager", "Accounts User", "Stock User")
@@ -626,6 +627,7 @@ def _existing_invoice_response(doc, ctx, signature, conflict_payload=False):
 
 
 @frappe.whitelist()
+@guard_queue_decision("canvass_invoice")
 def invoice(
 	uuid=None,
 	customer=None,
@@ -755,6 +757,7 @@ def _returned_qty_map(original_name):
 
 
 @frappe.whitelist()
+@guard_queue_decision("canvass_return")
 def create_return(
 	uuid=None,
 	return_against=None,
@@ -926,6 +929,7 @@ def create_return(
 
 
 @frappe.whitelist()
+@guard_queue_decision("canvass_payment")
 def payment(
 	uuid=None,
 	customer=None,

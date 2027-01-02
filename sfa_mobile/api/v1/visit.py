@@ -13,6 +13,7 @@ from sfa_mobile.utils.dates import parse_client_datetime
 from sfa_mobile.utils.geo import validate_coordinates
 from sfa_mobile.utils.response import exists, success
 from sfa_mobile.utils.sales_team import get_sales_person_for_name
+from sfa_mobile.utils.queue_actions import guard_queue_decision
 
 FIELD_ROLES = ("Sales User", "Canvasser")
 LIST_ROLES = ("Sales User", "Canvasser", "Sales Manager")
@@ -104,6 +105,7 @@ def _visit_data(doc):
 
 
 @frappe.whitelist()
+@guard_queue_decision("visit_checkin")
 def checkin(
 	uuid,
 	customer,
@@ -188,6 +190,7 @@ def checkin(
 
 
 @frappe.whitelist()
+@guard_queue_decision("visit_checkout")
 def checkout(
 	uuid=None,
 	name=None,

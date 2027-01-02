@@ -22,6 +22,7 @@ from sfa_mobile.utils.sales_team import (
 	get_customer_sales_person,
 	get_sales_person,
 )
+from sfa_mobile.utils.queue_actions import guard_queue_decision
 
 FIELD_ROLES = ("Sales User", "Canvasser")
 BILLING_ROLES = ("Sales User", "Canvasser", "Sales Manager", "Accounts User")
@@ -652,6 +653,7 @@ def payment_modes(company=None):
 
 
 @frappe.whitelist()
+@guard_queue_decision("payment_entry_draft")
 def payment_draft(
 	uuid=None,
 	customer=None,

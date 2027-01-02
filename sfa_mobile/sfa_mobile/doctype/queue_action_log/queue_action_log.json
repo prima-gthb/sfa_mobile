@@ -30,7 +30,9 @@
   "column_break_decision",
   "decision_reason",
   "decided_by",
-  "decided_at"
+  "decided_at",
+  "review_closed",
+  "review_closed_at"
  ],
  "fields": [
   {
@@ -170,6 +172,19 @@
    "fieldname": "decided_at",
    "fieldtype": "Datetime",
    "label": "Diputuskan Pada",
+   "read_only": 1
+  },
+  {
+   "fieldname": "review_closed",
+   "fieldtype": "Check",
+   "label": "Review Closed",
+   "read_only": 1,
+   "default": "0"
+  },
+  {
+   "fieldname": "review_closed_at",
+   "fieldtype": "Datetime",
+   "label": "Review Closed At",
    "read_only": 1
   }
  ],

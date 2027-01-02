@@ -23,9 +23,15 @@ from sfa_mobile.utils.catalog import (
 from sfa_mobile.utils.context import require_roles, require_user_permissions
 from sfa_mobile.utils.dates import parse_client_datetime
 from sfa_mobile.utils.queue_actions import (
+	FINAL_DECISIONS,
 	action_data,
+	canonical_transaction_type,
+	close_review_log,
+	queue_decision_message,
 	record_action,
+	review_decision_payload,
 	review_decisions_for_user,
+	review_log_for_transaction,
 )
 from sfa_mobile.utils.response import exists, success
 from sfa_mobile.utils.sales_team import attach_sales_person
@@ -576,6 +582,26 @@ def push(operations=None, sync_uuid=None):
 				}
 			)
 			continue
+		op_type = canonical_transaction_type(operation.get("type"))
+		op_uuid = str(operation.get("op_uuid") or "").strip()
+		review_log = (
+			review_log_for_transaction(op_type, op_uuid, lock=True)
+			if op_type and op_uuid
+			else None
+		)
+		if review_log and (review_log.get("decision") or "").strip() in FINAL_DECISIONS:
+			summary["failed"] += 1
+			results.append(
+				{
+					"op_uuid": operation["op_uuid"],
+					"type": operation["type"],
+					"status": "failed",
+					"data": {"queue_decision": review_decision_payload(review_log)},
+					"message": queue_decision_message(review_log),
+					"error_code": "queue_decision_final",
+				}
+			)
+			continue
 		savepoint = f"sfa_sync_op_{idx}"
 		frappe.db.savepoint(savepoint)
 		error_code = None
@@ -597,7 +623,10 @@ def push(operations=None, sync_uuid=None):
 			frappe.db.release_savepoint(savepoint)
 		if status not in ("success", "exists", "conflict"):
 			status = "failed"
-		if status == "failed":
+		if status in ("success", "exists"):
+			if review_log is not None:
+				close_review_log(review_log)
+		elif status == "failed":
 			_record_rejected_transaction_review(
 				operation, message, exc=caught, error_code=error_code
 			)

@@ -36,6 +36,7 @@ from sfa_mobile.utils.sales_team import (
 )
 from sfa_mobile.utils.security import is_mobile_request
 from sfa_mobile.utils.taxes import apply_sales_taxes_to_document
+from sfa_mobile.utils.queue_actions import guard_queue_decision
 
 FIELD_ROLES = ("Sales User", "Canvasser")
 LIST_ROLES = ("Sales User", "Canvasser", "Sales Manager")
@@ -514,6 +515,7 @@ def _existing_order_response(doc, ctx, parsed_items, default_warehouse, conflict
 
 
 @frappe.whitelist()
+@guard_queue_decision("sales_order")
 def create_draft(
 	uuid=None,
 	customer=None,
@@ -639,6 +641,7 @@ def create_draft(
 
 
 @frappe.whitelist()
+@guard_queue_decision("sales_order_update")
 def update_draft(
 	name=None,
 	uuid=None,

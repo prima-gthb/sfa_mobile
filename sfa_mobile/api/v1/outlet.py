@@ -19,6 +19,7 @@ from sfa_mobile.utils.sales_team import (
 	parents_for_sales_persons,
 	scoped_name_filter,
 )
+from sfa_mobile.utils.queue_actions import guard_queue_decision
 
 FIELD_ROLES = ("Sales User", "Canvasser")
 LIST_ROLES = ("Sales User", "Canvasser", "Sales Manager")
@@ -363,6 +364,7 @@ def nearby(latitude, longitude, radius_km=10, limit=20):
 
 
 @frappe.whitelist()
+@guard_queue_decision("outlet_request")
 def create_request(
 	uuid,
 	prospect_name,
@@ -603,6 +605,7 @@ def review_request(name, action, review_notes=None):
 
 
 @frappe.whitelist()
+@guard_queue_decision("geo_tag")
 def create_geo_tag(
 	uuid,
 	customer,

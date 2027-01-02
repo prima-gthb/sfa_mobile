@@ -9,6 +9,7 @@ from sfa_mobile.api.v1.common import get_user_context, server_time
 from sfa_mobile.utils.context import require_roles
 from sfa_mobile.utils.hrms import resolve_expense_approver
 from sfa_mobile.utils.response import exists, success
+from sfa_mobile.utils.queue_actions import guard_queue_decision
 
 FIELD_ROLES = ("Sales User", "Canvasser")
 MAX_EXPENSES = 20
@@ -160,6 +161,7 @@ def options():
 
 
 @frappe.whitelist()
+@guard_queue_decision("expense_claim")
 def create_claim(
 	uuid=None,
 	expense_type=None,

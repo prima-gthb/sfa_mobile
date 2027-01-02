@@ -959,6 +959,239 @@ class SFACanvassTestCase(SFATestCase):
 			"Closed",
 		)
 
+	def _closed_empty_session(self):
+		session = self._open_session(opening_cash=0)
+		frappe.set_user(self.user_canvasser)
+		canvass_api.session_close(name=session, deposited_amount=0, deposits=[])
+		return session
+
+	def _decide_review_log(self, transaction_uuid, decision, reference, reason):
+		frappe.set_user("Administrator")
+		log_name = frappe.db.get_value(
+			"Queue Action Log",
+			{"transaction_uuid": transaction_uuid, "action_type": "Review"},
+			"name",
+		)
+		self.assertTrue(log_name)
+		frappe.set_user(self.user_manager_a)
+		doc = frappe.get_doc("Queue Action Log", log_name)
+		doc.decision = decision
+		doc.decision_reference = reference
+		doc.decision_reason = reason
+		doc.save()
+		return log_name
+
+	def test_push_skips_decided_transaction_and_returns_decision(self):
+		closed = self._closed_empty_session()
+		first_uuid = str(uuid.uuid4())
+		first_op = {
+			"op_uuid": first_uuid,
+			"type": "canvass_invoice",
+			**sync_owner_fields(self.user_canvasser),
+			"payload": {
+				"uuid": first_uuid,
+				"customer": self.customer_own,
+				"session": closed,
+				"payment_type": "Cash",
+				"items": [{"item_code": self.item_code, "qty": 1, "uom": "Nos"}],
+			},
+		}
+		frappe.set_user(self.user_canvasser)
+		first = sync_api.push(operations=[first_op])["data"]["results"][0]
+		self.assertEqual(first["status"], "failed")
+		self._decide_review_log(
+			first_uuid, "Ditolak", "REF-DITOLAK", "Sesi sudah ditutup"
+		)
+
+		session2 = self._open_session(opening_cash=0)
+		self._load_stock(session2, qty=4)
+		fixed_op = {
+			**first_op,
+			"payload": {**first_op["payload"], "session": session2},
+		}
+		frappe.set_user(self.user_canvasser)
+		retry = sync_api.push(operations=[fixed_op])["data"]["results"][0]
+		self.assertEqual(retry["status"], "failed")
+		self.assertEqual(retry.get("error_code"), "queue_decision_final")
+		self.assertEqual(retry["data"]["queue_decision"]["decision"], "Ditolak")
+		self.assertEqual(
+			retry["data"]["queue_decision"]["decision_reference"], "REF-DITOLAK"
+		)
+		self.assertIn("REF-DITOLAK", retry["message"])
+		frappe.set_user("Administrator")
+		self.assertFalse(
+			frappe.db.exists("Sales Invoice", {"custom_sfa_uuid": first_uuid})
+		)
+
+		second_uuid = str(uuid.uuid4())
+		second_op = {
+			**first_op,
+			"op_uuid": second_uuid,
+			"payload": {
+				**first_op["payload"],
+				"uuid": second_uuid,
+				"session": closed,
+			},
+		}
+		frappe.set_user(self.user_canvasser)
+		second = sync_api.push(operations=[second_op])["data"]["results"][0]
+		self.assertEqual(second["status"], "failed")
+		self._decide_review_log(
+			second_uuid, "Sudah Dicatat", "ACC-SINV-MANUAL", "Dicatat manual"
+		)
+		fixed_second = {
+			**second_op,
+			"payload": {**second_op["payload"], "session": session2},
+		}
+		frappe.set_user(self.user_canvasser)
+		retry2 = sync_api.push(operations=[fixed_second])["data"]["results"][0]
+		self.assertEqual(retry2["status"], "failed")
+		self.assertEqual(retry2.get("error_code"), "queue_decision_final")
+		self.assertEqual(
+			retry2["data"]["queue_decision"]["decision"], "Sudah Dicatat"
+		)
+		self.assertEqual(
+			retry2["data"]["queue_decision"]["decision_reference"],
+			"ACC-SINV-MANUAL",
+		)
+		frappe.set_user("Administrator")
+		self.assertFalse(
+			frappe.db.exists("Sales Invoice", {"custom_sfa_uuid": second_uuid})
+		)
+
+	def test_push_success_closes_review_log_and_prevents_decision(self):
+		closed = self._closed_empty_session()
+		invoice_uuid = str(uuid.uuid4())
+		operation = {
+			"op_uuid": invoice_uuid,
+			"type": "canvass_invoice",
+			**sync_owner_fields(self.user_canvasser),
+			"payload": {
+				"uuid": invoice_uuid,
+				"customer": self.customer_own,
+				"session": closed,
+				"payment_type": "Cash",
+				"items": [{"item_code": self.item_code, "qty": 1, "uom": "Nos"}],
+			},
+		}
+		frappe.set_user(self.user_canvasser)
+		failed = sync_api.push(operations=[operation])["data"]["results"][0]
+		self.assertEqual(failed["status"], "failed")
+		session2 = self._open_session(opening_cash=0)
+		self._load_stock(session2, qty=2)
+		fixed = {
+			**operation,
+			"payload": {**operation["payload"], "session": session2},
+		}
+		frappe.set_user(self.user_canvasser)
+		success = sync_api.push(operations=[fixed])["data"]["results"][0]
+		self.assertEqual(success["status"], "success")
+		frappe.set_user("Administrator")
+		self.assertTrue(
+			frappe.db.exists("Sales Invoice", {"custom_sfa_uuid": invoice_uuid})
+		)
+		log_name = frappe.db.get_value(
+			"Queue Action Log",
+			{"transaction_uuid": invoice_uuid, "action_type": "Review"},
+			"name",
+		)
+		self.assertEqual(
+			frappe.db.get_value("Queue Action Log", log_name, "review_closed"), 1
+		)
+		self.assertIsNotNone(
+			frappe.db.get_value("Queue Action Log", log_name, "review_closed_at")
+		)
+		frappe.set_user(self.user_manager_a)
+		doc = frappe.get_doc("Queue Action Log", log_name)
+		doc.decision = "Ditolak"
+		doc.decision_reference = "REF-LATE"
+		doc.decision_reason = "Tidak boleh diputuskan"
+		with self.assertRaises(frappe.ValidationError):
+			doc.save()
+
+	def test_online_endpoints_follow_queue_decision(self):
+		closed = self._closed_empty_session()
+		invoice_uuid = str(uuid.uuid4())
+		invoice_op = {
+			"op_uuid": invoice_uuid,
+			"type": "canvass_invoice",
+			**sync_owner_fields(self.user_canvasser),
+			"payload": {
+				"uuid": invoice_uuid,
+				"customer": self.customer_own,
+				"session": closed,
+				"payment_type": "Cash",
+				"items": [{"item_code": self.item_code, "qty": 1, "uom": "Nos"}],
+			},
+		}
+		frappe.set_user(self.user_canvasser)
+		sync_api.push(operations=[invoice_op])
+		self._decide_review_log(
+			invoice_uuid, "Ditolak", "REF-ONLINE", "Ditolak online"
+		)
+		frappe.set_user(self.user_canvasser)
+		with self.assertRaises(frappe.ValidationError) as ctx:
+			canvass_api.invoice(uuid=invoice_uuid)
+		self.assertIn("Ditolak", str(ctx.exception))
+		self.assertIn("REF-ONLINE", str(ctx.exception))
+		frappe.set_user("Administrator")
+		self.assertFalse(
+			frappe.db.exists("Sales Invoice", {"custom_sfa_uuid": invoice_uuid})
+		)
+
+		pay_uuid = str(uuid.uuid4())
+		pay_op = {
+			"op_uuid": pay_uuid,
+			"type": "canvass_payment",
+			**sync_owner_fields(self.user_canvasser),
+			"payload": {
+				"uuid": pay_uuid,
+				"customer": self.customer_own,
+				"session": closed,
+				"amount": 1000,
+				"mode_of_payment": "Cash",
+			},
+		}
+		frappe.set_user(self.user_canvasser)
+		sync_api.push(operations=[pay_op])
+		self._decide_review_log(
+			pay_uuid, "Sudah Dicatat", "ACC-PAY-REF", "Dicatat manual"
+		)
+		frappe.set_user(self.user_canvasser)
+		with self.assertRaises(frappe.ValidationError) as ctx_pay:
+			canvass_api.payment(uuid=pay_uuid)
+		self.assertIn("Sudah Dicatat", str(ctx_pay.exception))
+		self.assertIn("ACC-PAY-REF", str(ctx_pay.exception))
+
+		entry_uuid = str(uuid.uuid4())
+		entry_op = {
+			"op_uuid": entry_uuid,
+			"type": "payment_entry_draft",
+			**sync_owner_fields(self.user_canvasser),
+			"payload": {
+				"uuid": entry_uuid,
+				"customer": self.customer_own,
+				"canvass_session": closed,
+				"amount": 1000,
+				"mode_of_payment": "Cash",
+			},
+		}
+		frappe.set_user(self.user_canvasser)
+		sync_api.push(operations=[entry_op])
+		self._decide_review_log(
+			entry_uuid, "Ditolak", "REF-PAY", "Ditolak online"
+		)
+		frappe.set_user(self.user_canvasser)
+		from sfa_mobile.api.v1 import billing as billing_api
+
+		with self.assertRaises(frappe.ValidationError) as ctx_entry:
+			billing_api.payment_draft(uuid=entry_uuid)
+		self.assertIn("Ditolak", str(ctx_entry.exception))
+		frappe.set_user("Administrator")
+		self.assertFalse(
+			frappe.db.exists("Payment Entry", {"custom_sfa_uuid": entry_uuid})
+		)
+
 	def test_late_deposit_on_closed_session_recalculates_and_reconciles(self):
 		session = self._open_session(opening_cash=10000)
 		frappe.set_user(self.user_canvasser)

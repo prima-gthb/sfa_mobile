@@ -370,6 +370,86 @@ class TestQueueActionLog(SFATestCase):
 		with self.assertRaises(frappe.PermissionError):
 			doc.save()
 
+	def test_decision_rejects_closed_or_concurrently_decided_log(self):
+		log = self._create_review_log("pay-race-1")
+		frappe.set_user(self.user_manager_a)
+		doc = frappe.get_doc("Queue Action Log", log.name)
+		closed_at = now_datetime()
+		frappe.db.set_value(
+			"Queue Action Log",
+			log.name,
+			{"review_closed": 1, "review_closed_at": closed_at},
+			update_modified=False,
+		)
+		doc.review_closed = 1
+		doc.review_closed_at = closed_at
+		doc.decision = "Ditolak"
+		doc.decision_reference = "REF-RACE"
+		doc.decision_reason = "Sudah ditutup push"
+		with self.assertRaises(frappe.ValidationError):
+			doc.save()
+
+		log2 = self._create_review_log("pay-race-2")
+		frappe.set_user(self.user_manager_a)
+		doc2 = frappe.get_doc("Queue Action Log", log2.name)
+		frappe.db.set_value(
+			"Queue Action Log",
+			log2.name,
+			{
+				"decision": "Ditolak",
+				"decision_reference": "REF-A",
+				"decision_reason": "Keputusan lain",
+				"decided_by": self.user_manager_a,
+				"decided_at": now_datetime(),
+			},
+			update_modified=False,
+		)
+		doc2.decision = "Sudah Dicatat"
+		doc2.decision_reference = "REF-B"
+		doc2.decision_reason = "Keputusan bersamaan"
+		with self.assertRaises(frappe.ValidationError):
+			doc2.save()
+
+	def test_online_endpoint_blocks_decided_attendance_uuid(self):
+		frappe.set_user(self.user_sales1)
+		transaction_uuid = str(uuid.uuid4())
+		doc = frappe.get_doc(
+			{
+				"doctype": "Queue Action Log",
+				"action_uuid": str(uuid.uuid4()),
+				"action_type": "Review",
+				"transaction_type": "attendance_checkin",
+				"transaction_uuid": transaction_uuid,
+				"user": self.user_sales1,
+				"acted_at": now_datetime(),
+				"reason": "Ditolak server",
+				"local_payload": json.dumps(
+					{"uuid": transaction_uuid, "device_time": now_datetime().isoformat()}
+				),
+			}
+		)
+		doc.insert()
+		frappe.set_user(self.user_manager_a)
+		doc = frappe.get_doc("Queue Action Log", doc.name)
+		doc.decision = "Ditolak"
+		doc.decision_reference = "REF-ATT"
+		doc.decision_reason = "Absensi ditolak"
+		doc.save()
+		frappe.set_user(self.user_sales1)
+		from sfa_mobile.api.v1 import attendance as attendance_api
+
+		with self.assertRaises(frappe.ValidationError) as ctx:
+			attendance_api.checkin(uuid=transaction_uuid)
+		self.assertIn("Ditolak", str(ctx.exception))
+		self.assertIn("REF-ATT", str(ctx.exception))
+		frappe.set_user("Administrator")
+		self.assertEqual(
+			frappe.db.count(
+				"Employee Checkin", {"custom_sfa_uuid": transaction_uuid}
+			),
+			0,
+		)
+
 	def test_pull_returns_decisions_only_for_transaction_owner(self):
 		log_own = self._create_review_log("pay-pull-1")
 		log_other = self._create_review_log("pay-pull-2")

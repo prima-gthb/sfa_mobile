@@ -1,8 +1,10 @@
+import inspect
 import json
+from functools import wraps
 
 import frappe
 from frappe import _
-from frappe.utils import now_datetime
+from frappe.utils import cint, now_datetime
 
 from sfa_mobile.utils.dates import parse_client_datetime
 
@@ -86,6 +88,159 @@ def validate_action_fields(doc):
 		)
 
 
+
+FINAL_DECISIONS = ("Ditolak", "Sudah Dicatat")
+TRANSACTION_TYPE_ALIASES = {
+	"canvass.invoice": "canvass_invoice",
+	"canvass.return": "canvass_return",
+	"canvass.create_return": "canvass_return",
+	"canvass.payment": "canvass_payment",
+	"payment_draft": "payment_entry_draft",
+	"billing_payment_draft": "payment_entry_draft",
+	"visit.checkin": "visit_checkin",
+	"visit.checkout": "visit_checkout",
+	"attendance.checkin": "attendance_checkin",
+	"attendance.checkout": "attendance_checkout",
+}
+
+
+def canonical_transaction_type(value):
+	raw = str(value or "").strip()
+	if not raw:
+		return ""
+	return TRANSACTION_TYPE_ALIASES.get(raw, raw)
+
+
+class QueueDecisionFinalError(frappe.ValidationError):
+	error_code = "queue_decision_final"
+
+	def __init__(self, row):
+		self.decision_row = row
+		decision = (row.get("decision") or "").strip()
+		reference = (row.get("decision_reference") or "").strip() or "-"
+		reason = (row.get("decision_reason") or "").strip() or "-"
+		super().__init__(
+			_("Transaksi {0} {1} sudah diputuskan {2} ({3}): {4}").format(
+				row.get("transaction_type") or "-",
+				row.get("transaction_uuid") or "-",
+				decision,
+				reference,
+				reason,
+			)
+		)
+
+
+def review_log_for_transaction(transaction_type, transaction_uuid, lock=False):
+	op_type = canonical_transaction_type(transaction_type)
+	op_uuid = str(transaction_uuid or "").strip()
+	if not op_type or not op_uuid:
+		return None
+	names = frappe.get_all(
+		"Queue Action Log",
+		filters={
+			"action_type": ACTION_REVIEW,
+			"transaction_type": op_type,
+			"transaction_uuid": op_uuid,
+		},
+		pluck="name",
+		order_by="modified desc",
+		limit=5,
+	)
+	if not names:
+		return None
+	if lock:
+		for name in names:
+			frappe.db.get_value("Queue Action Log", name, "name", for_update=True)
+	fields = [
+		"name",
+		"action_uuid",
+		"transaction_type",
+		"transaction_uuid",
+		"decision",
+		"decision_reference",
+		"decision_reason",
+		"decided_by",
+		"decided_at",
+		"reason",
+		"review_closed",
+		"review_closed_at",
+		"user",
+	]
+	for name in names:
+		row = frappe.db.get_value("Queue Action Log", name, fields, as_dict=True)
+		if row:
+			return row
+	return None
+
+
+def review_decision_payload(row):
+	if not row:
+		return None
+	return {
+		"name": row.get("name"),
+		"action_uuid": row.get("action_uuid"),
+		"transaction_type": row.get("transaction_type"),
+		"transaction_uuid": row.get("transaction_uuid"),
+		"decision": row.get("decision"),
+		"decision_reference": row.get("decision_reference"),
+		"decision_reason": row.get("decision_reason"),
+		"decided_by": row.get("decided_by"),
+		"decided_at": str(row.get("decided_at")) if row.get("decided_at") else None,
+		"reason": row.get("reason"),
+	}
+
+
+def queue_decision_message(row):
+	decision = (row.get("decision") or "").strip()
+	reference = (row.get("decision_reference") or "").strip() or "-"
+	reason = (row.get("decision_reason") or "").strip() or "-"
+	return _("Transaksi sudah diputuskan {0} ({1}): {2}").format(
+		decision, reference, reason
+	)
+
+
+def close_review_log(row):
+	if not row or not row.get("name"):
+		return
+	if (row.get("decision") or "").strip() in FINAL_DECISIONS:
+		return
+	frappe.db.set_value(
+		"Queue Action Log",
+		row["name"],
+		{"review_closed": 1, "review_closed_at": now_datetime()},
+		update_modified=False,
+	)
+
+
+def guard_queue_decision(transaction_type, uuid_arg="uuid"):
+	def decorator(func):
+		signature = inspect.signature(func)
+
+		@wraps(func)
+		def wrapper(*args, **kwargs):
+			bound = signature.bind_partial(*args, **kwargs)
+			bound.apply_defaults()
+			uuid_value = bound.arguments.get(uuid_arg)
+			if not uuid_value:
+				return func(*args, **kwargs)
+			log_row = review_log_for_transaction(transaction_type, uuid_value, lock=True)
+			if log_row and (log_row.get("decision") or "").strip() in FINAL_DECISIONS:
+				owner = (log_row.get("user") or "").strip()
+				if owner and frappe.session.user not in (owner, "Administrator"):
+					frappe.throw(
+						_("Transaksi ini milik pengguna lain."), frappe.PermissionError
+					)
+				raise QueueDecisionFinalError(log_row)
+			result = func(*args, **kwargs)
+			if isinstance(result, dict) and result.get("status") in ("success", "exists"):
+				close_review_log(log_row)
+			return result
+
+		return wrapper
+
+	return decorator
+
+
 def find_action_log(action_uuid):
 	if not action_uuid:
 		return None
@@ -116,6 +271,8 @@ def action_data(doc):
 		"decision_reason": doc.get("decision_reason"),
 		"decided_by": doc.get("decided_by"),
 		"decided_at": doc.get("decided_at"),
+		"review_closed": cint(doc.get("review_closed")),
+		"review_closed_at": doc.get("review_closed_at"),
 	}
 
 
