@@ -22,7 +22,11 @@ from sfa_mobile.utils.catalog import (
 )
 from sfa_mobile.utils.context import require_roles, require_user_permissions
 from sfa_mobile.utils.dates import parse_client_datetime
-from sfa_mobile.utils.queue_actions import action_data, record_action
+from sfa_mobile.utils.queue_actions import (
+	action_data,
+	record_action,
+	review_decisions_for_user,
+)
 from sfa_mobile.utils.response import exists, success
 from sfa_mobile.utils.sales_team import attach_sales_person
 
@@ -295,6 +299,7 @@ def pull(since=None, customer_cursor=None, item_cursor=None, include_extras=None
 	customer_groups = []
 	price_lists = []
 	sales_orders = []
+	queue_decisions = []
 	if send_extras:
 		inactive_item_codes = get_inactive_item_codes(limit=5000)
 		warehouses = allowed_warehouses
@@ -323,6 +328,7 @@ def pull(since=None, customer_cursor=None, item_cursor=None, include_extras=None
 			limit=100,
 		)
 		sales_orders = _recent_orders(ctx, roles)
+		queue_decisions = review_decisions_for_user(user, limit=200)
 
 	return success(
 		{
@@ -342,6 +348,7 @@ def pull(since=None, customer_cursor=None, item_cursor=None, include_extras=None
 			"stock_snapshot": stock_snapshot,
 			"pricing_rules": pricing_rules,
 			"sales_orders": sales_orders,
+			"queue_decisions": queue_decisions,
 			"has_more": customers_has_more or items_has_more,
 			"customers_has_more": customers_has_more,
 			"items_has_more": items_has_more,
@@ -470,30 +477,68 @@ def _error_message(exc):
 	return message.split("\n")[0].strip()[:500]
 
 
-def _record_rejected_canvass_review(operation, message):
-	if operation.get("type") not in (
-		"canvass_invoice",
-		"canvass.invoice",
-		"canvass_return",
-		"canvass.return",
-		"canvass.create_return",
-	):
+REVIEW_REJECTION_OP_TYPES = {
+	"canvass_invoice": "canvass_invoice",
+	"canvass.invoice": "canvass_invoice",
+	"canvass_return": "canvass_return",
+	"canvass.return": "canvass_return",
+	"canvass.create_return": "canvass_return",
+	"canvass_payment": "canvass_payment",
+	"canvass.payment": "canvass_payment",
+	"payment_entry_draft": "payment_entry_draft",
+	"payment_draft": "payment_entry_draft",
+	"billing_payment_draft": "payment_entry_draft",
+	"visit_checkin": "visit_checkin",
+	"visit.checkin": "visit_checkin",
+	"visit_checkout": "visit_checkout",
+	"visit.checkout": "visit_checkout",
+	"attendance_checkin": "attendance_checkin",
+	"attendance.checkin": "attendance_checkin",
+	"attendance_checkout": "attendance_checkout",
+	"attendance.checkout": "attendance_checkout",
+}
+TRANSIENT_REJECTION_FRAGMENTS = (
+	"masih ada kunjungan berstatus",
+	"masih ada kunjungan checked in",
+)
+
+
+def _review_rejection_type(operation):
+	return REVIEW_REJECTION_OP_TYPES.get(str(operation.get("type") or "").strip())
+
+
+def _record_rejected_transaction_review(operation, message, exc=None, error_code=None):
+	op_type = _review_rejection_type(operation)
+	if not op_type:
 		return
+	if error_code == "active_visit_exists":
+		return
+	lower = (message or "").lower()
+	if any(fragment in lower for fragment in TRANSIENT_REJECTION_FRAGMENTS):
+		return
+	if error_code not in ("canvass_credit_blocked", "payment_exceeds_available"):
+		permanent_types = (
+			frappe.ValidationError,
+			frappe.PermissionError,
+			frappe.DoesNotExistError,
+		)
+		if exc is None or not isinstance(exc, permanent_types):
+			return
 	op_uuid = str(operation.get("op_uuid") or "").strip()
 	if not op_uuid:
 		return
 	try:
 		action_uuid = str(
-			uuidlib.uuid5(uuidlib.NAMESPACE_URL, f"sfa-review:{operation.get('type')}:{op_uuid}")
+			uuidlib.uuid5(uuidlib.NAMESPACE_URL, f"sfa-review:{op_type}:{op_uuid}")
 		)
 		record_action(
 			{
 				"action_uuid": action_uuid,
 				"action": "review",
-				"op_type": operation.get("type"),
+				"op_type": op_type,
 				"op_uuid": op_uuid,
 				"reason": message
-				or _("Nota canvass offline ditolak server; perlu review supervisor."),
+				or _("Transaksi offline ditolak server; perlu keputusan supervisor."),
 				"local_value": operation.get("payload") or {},
 				"acted_at": now_datetime(),
 			}
@@ -534,12 +579,14 @@ def push(operations=None, sync_uuid=None):
 		savepoint = f"sfa_sync_op_{idx}"
 		frappe.db.savepoint(savepoint)
 		error_code = None
+		caught = None
 		try:
 			envelope = _run_operation(operation)
 			status = envelope.get("status") or "success"
 			data = envelope.get("data")
 			message = envelope.get("message")
 		except Exception as exc:
+			caught = exc
 			frappe.db.rollback(save_point=savepoint)
 			frappe.clear_messages()
 			status = "failed"
@@ -551,7 +598,9 @@ def push(operations=None, sync_uuid=None):
 		if status not in ("success", "exists", "conflict"):
 			status = "failed"
 		if status == "failed":
-			_record_rejected_canvass_review(operation, message)
+			_record_rejected_transaction_review(
+				operation, message, exc=caught, error_code=error_code
+			)
 		summary[status] = summary.get(status, 0) + 1
 		result_row = {
 			"op_uuid": operation["op_uuid"],

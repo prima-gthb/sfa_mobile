@@ -23,7 +23,14 @@
   "section_detail",
   "reason",
   "local_payload",
-  "server_value"
+  "server_value",
+  "section_decision",
+  "decision",
+  "decision_reference",
+  "column_break_decision",
+  "decision_reason",
+  "decided_by",
+  "decided_at"
  ],
  "fields": [
   {
@@ -124,6 +131,46 @@
    "fieldname": "server_value",
    "fieldtype": "Long Text",
    "label": "Server Value (JSON)"
+  },
+  {
+   "fieldname": "section_decision",
+   "fieldtype": "Section Break",
+   "label": "Keputusan Supervisor"
+  },
+  {
+   "fieldname": "decision",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Keputusan",
+   "options": "\nDitolak\nSudah Dicatat"
+  },
+  {
+   "fieldname": "decision_reference",
+   "fieldtype": "Data",
+   "label": "Nomor Dokumen"
+  },
+  {
+   "fieldname": "column_break_decision",
+   "fieldtype": "Column Break",
+   "label": "Column Break Decision"
+  },
+  {
+   "fieldname": "decision_reason",
+   "fieldtype": "Small Text",
+   "label": "Alasan Keputusan"
+  },
+  {
+   "fieldname": "decided_by",
+   "fieldtype": "Link",
+   "label": "Diputuskan Oleh",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "decided_at",
+   "fieldtype": "Datetime",
+   "label": "Diputuskan Pada",
+   "read_only": 1
   }
  ],
  "index_web_pages_for_search": 0,
@@ -148,12 +195,18 @@
   },
   {
    "read": 1,
-   "role": "Sales Manager"
+   "role": "Sales Manager",
+   "write": 1
   },
   {
    "delete": 1,
    "read": 1,
    "role": "System Manager"
+  },
+  {
+   "read": 1,
+   "role": "Accounts User",
+   "write": 1
   }
  ],
  "quick_entry": 0,

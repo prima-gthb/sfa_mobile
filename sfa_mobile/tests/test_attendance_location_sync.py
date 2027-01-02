@@ -340,6 +340,17 @@ class TestAttendanceApi(SFATestCase):
 		self.assertEqual(
 			frappe.db.count("Employee Checkin", {"employee": self.emp_sales1}), 0
 		)
+		frappe.set_user("Administrator")
+		logs = frappe.get_all(
+			"Queue Action Log",
+			filters={"transaction_uuid": uid},
+			fields=["action_type", "transaction_type", "reason", "local_payload"],
+		)
+		self.assertEqual(len(logs), 1)
+		self.assertEqual(logs[0].action_type, "Review")
+		self.assertEqual(logs[0].transaction_type, "attendance_checkin")
+		self.assertIn("di depan server", logs[0].reason)
+		self.assertIn(uid, logs[0].local_payload)
 
 
 class TestLocationApi(SFATestCase):

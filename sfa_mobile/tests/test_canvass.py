@@ -1551,6 +1551,81 @@ class SFACanvassTestCase(SFATestCase):
 			frappe.db.count("Queue Action Log", {"transaction_uuid": op_uuid}), 1
 		)
 
+	def test_closed_session_rejections_logged_for_supervisor_review(self):
+		session = self._open_session(opening_cash=10000)
+		frappe.set_user(self.user_canvasser)
+		canvass_api.session_close(name=session, deposited_amount=10000, deposits=[])
+		invoice_uuid = str(uuid.uuid4())
+		payment_uuid = str(uuid.uuid4())
+		entry_payment_uuid = str(uuid.uuid4())
+		operations = [
+			{
+				"op_uuid": invoice_uuid,
+				"type": "canvass_invoice",
+				**sync_owner_fields(self.user_canvasser),
+				"payload": {
+					"uuid": invoice_uuid,
+					"customer": self.customer_own,
+					"session": session,
+					"payment_type": "Cash",
+					"items": [{"item_code": self.item_code, "qty": 1, "uom": "Nos"}],
+				},
+			},
+			{
+				"op_uuid": payment_uuid,
+				"type": "canvass_payment",
+				**sync_owner_fields(self.user_canvasser),
+				"payload": {
+					"uuid": payment_uuid,
+					"customer": self.customer_own,
+					"session": session,
+					"amount": 1000,
+					"mode_of_payment": "Cash",
+				},
+			},
+			{
+				"op_uuid": entry_payment_uuid,
+				"type": "payment_entry_draft",
+				**sync_owner_fields(self.user_canvasser),
+				"payload": {
+					"uuid": entry_payment_uuid,
+					"customer": self.customer_own,
+					"canvass_session": session,
+					"amount": 1000,
+					"mode_of_payment": "Cash",
+				},
+			},
+		]
+		results = sync_api.push(operations=operations)["data"]["results"]
+		self.assertEqual([row["status"] for row in results], ["failed", "failed", "failed"])
+		for row in results:
+			self.assertIn("Open", row["message"])
+		frappe.set_user("Administrator")
+		for uuid_value, op_type in (
+			(invoice_uuid, "canvass_invoice"),
+			(payment_uuid, "canvass_payment"),
+			(entry_payment_uuid, "payment_entry_draft"),
+		):
+			logs = frappe.get_all(
+				"Queue Action Log",
+				filters={"transaction_uuid": uuid_value},
+				fields=[
+					"action_type",
+					"transaction_type",
+					"reason",
+					"local_payload",
+					"user",
+				],
+			)
+			self.assertEqual(len(logs), 1, op_type)
+			self.assertEqual(logs[0].action_type, "Review", op_type)
+			self.assertEqual(logs[0].transaction_type, op_type)
+			self.assertEqual(logs[0].user, self.user_canvasser)
+			self.assertIn("Open", logs[0].reason)
+			self.assertIn(uuid_value, logs[0].local_payload)
+			if op_type != "payment_entry_draft":
+				self.assertIn(session, logs[0].local_payload)
+
 	def test_canvass_noncash_payment_requires_transfer_proof(self):
 		session = self._open_session()
 		self._load_stock(session, qty=5)

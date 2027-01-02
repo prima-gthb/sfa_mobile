@@ -262,3 +262,191 @@ class TestQueueActionLog(SFATestCase):
 		)
 		with self.assertRaises(frappe.ValidationError):
 			no_copy.insert()
+	def _create_review_log(self, transaction_uuid, op_type="payment_entry_draft", payload=None):
+		frappe.set_user(self.user_sales1)
+		doc = frappe.get_doc(
+			{
+				"doctype": "Queue Action Log",
+				"action_uuid": str(uuid.uuid4()),
+				"action_type": "Review",
+				"transaction_type": op_type,
+				"transaction_uuid": transaction_uuid,
+				"user": self.user_sales1,
+				"acted_at": now_datetime(),
+				"reason": "Sesi canvass sudah ditutup.",
+				"local_payload": json.dumps(
+					payload
+					or {
+						"uuid": transaction_uuid,
+						"session": "CS-CLOSED",
+						"customer": self.customer_a1,
+						"amount": 10000,
+					}
+				),
+			}
+		)
+		doc.insert()
+		return doc
+
+	def test_decision_requires_manager_or_accounts_and_creator_cannot_decide(self):
+		log = self._create_review_log("pay-decision-1")
+		frappe.set_user(self.user_sales1)
+		doc = frappe.get_doc("Queue Action Log", log.name)
+		doc.decision = "Ditolak"
+		doc.decision_reference = "REF-1"
+		doc.decision_reason = "Sesi sudah ditutup"
+		with self.assertRaises(frappe.PermissionError):
+			doc.save()
+		frappe.set_user("Administrator")
+		self.assertFalse(
+			frappe.db.get_value("Queue Action Log", log.name, "decision")
+		)
+
+		user_doc = frappe.get_doc("User", self.user_sales1)
+		user_doc.add_roles("Accounts User")
+		try:
+			frappe.set_user(self.user_sales1)
+			doc = frappe.get_doc("Queue Action Log", log.name)
+			doc.decision = "Ditolak"
+			doc.decision_reference = "REF-1"
+			doc.decision_reason = "Sesi sudah ditutup"
+			with self.assertRaises(frappe.PermissionError):
+				doc.save()
+		finally:
+			frappe.set_user("Administrator")
+			user_doc.reload()
+			user_doc.remove_roles("Accounts User")
+
+		frappe.set_user(self.user_manager_a)
+		doc = frappe.get_doc("Queue Action Log", log.name)
+		doc.decision = "Ditolak"
+		with self.assertRaises(frappe.ValidationError):
+			doc.save()
+		doc = frappe.get_doc("Queue Action Log", log.name)
+		doc.decision = "Ditolak"
+		doc.decision_reference = "REF-1"
+		with self.assertRaises(frappe.ValidationError):
+			doc.save()
+		doc = frappe.get_doc("Queue Action Log", log.name)
+		doc.decision = "Ditolak"
+		doc.decision_reference = "REF-1"
+		doc.decision_reason = "Sesi sudah ditutup"
+		doc.save()
+		doc.reload()
+		self.assertEqual(doc.decision, "Ditolak")
+		self.assertEqual(doc.decided_by, self.user_manager_a)
+		self.assertIsNotNone(doc.decided_at)
+		doc.decision_reason = "Diubah setelah final"
+		with self.assertRaises(frappe.ValidationError):
+			doc.save()
+
+	def test_accounts_user_can_decide_and_self_transaction_blocked(self):
+		log = self._create_review_log("pay-decision-2")
+		frappe.set_user("Administrator")
+		user_accounts = self._make_user("accounts_qa", ["Accounts User"])
+		frappe.set_user(user_accounts)
+		doc = frappe.get_doc("Queue Action Log", log.name)
+		doc.decision = "Sudah Dicatat"
+		doc.decision_reference = "ACC-PAY-0001"
+		doc.decision_reason = "Sudah dicatat manual"
+		doc.save()
+		doc.reload()
+		self.assertEqual(doc.decision, "Sudah Dicatat")
+		self.assertEqual(doc.decided_by, user_accounts)
+
+		self_log = self._create_review_log("pay-decision-self")
+		frappe.set_user("Administrator")
+		frappe.db.set_value(
+			"Queue Action Log",
+			self_log.name,
+			{"user": self.user_manager_a, "owner": self.user_manager_a},
+			update_modified=False,
+		)
+		frappe.set_user(self.user_manager_a)
+		doc = frappe.get_doc("Queue Action Log", self_log.name)
+		doc.decision = "Ditolak"
+		doc.decision_reference = "REF-SELF"
+		doc.decision_reason = "Coba putuskan sendiri"
+		with self.assertRaises(frappe.PermissionError):
+			doc.save()
+
+	def test_pull_returns_decisions_only_for_transaction_owner(self):
+		log_own = self._create_review_log("pay-pull-1")
+		log_other = self._create_review_log("pay-pull-2")
+		frappe.set_user("Administrator")
+		frappe.db.set_value(
+			"Queue Action Log",
+			log_other.name,
+			"user",
+			self.user_sales2,
+			update_modified=False,
+		)
+		frappe.set_user(self.user_manager_a)
+		for doc_name, reference, reason in (
+			(log_own.name, "REF-PULL", "Sesi sudah ditutup"),
+			(log_other.name, "REF-OTHER", "Milik sales lain"),
+		):
+			doc = frappe.get_doc("Queue Action Log", doc_name)
+			doc.decision = "Ditolak"
+			doc.decision_reference = reference
+			doc.decision_reason = reason
+			doc.save()
+
+		frappe.set_user(self.user_sales1)
+		pull = sync_api.pull()["data"]
+		decisions = {
+			row["transaction_uuid"]: row for row in pull["queue_decisions"]
+		}
+		self.assertIn("pay-pull-1", decisions)
+		self.assertNotIn("pay-pull-2", decisions)
+		decision = decisions["pay-pull-1"]
+		self.assertEqual(decision["transaction_type"], "payment_entry_draft")
+		self.assertEqual(decision["decision"], "Ditolak")
+		self.assertEqual(decision["decision_reference"], "REF-PULL")
+		self.assertEqual(decision["decision_reason"], "Sesi sudah ditutup")
+		self.assertEqual(decision["decided_by"], self.user_manager_a)
+		self.assertIsNotNone(decision["decided_at"])
+
+	def test_rejected_visit_operation_logged_for_review(self):
+		frappe.set_user(self.user_sales1)
+		op_uuid = str(uuid.uuid4())
+		op = {
+			"op_uuid": op_uuid,
+			"type": "visit_checkin",
+			**sync_owner_fields(),
+			"payload": {
+				"uuid": op_uuid,
+				"customer": f"TIDAK-ADA-{self.suffix}",
+				"latitude": -5.14,
+				"longitude": 119.43,
+			},
+		}
+		result = sync_api.push(operations=[op])["data"]["results"][0]
+		self.assertEqual(result["status"], "failed")
+		frappe.set_user("Administrator")
+		logs = frappe.get_all(
+			"Queue Action Log",
+			filters={"transaction_uuid": op_uuid},
+			fields=[
+				"name",
+				"action_type",
+				"transaction_type",
+				"reason",
+				"local_payload",
+				"decision",
+			],
+		)
+		self.assertEqual(len(logs), 1)
+		self.assertEqual(logs[0].action_type, "Review")
+		self.assertEqual(logs[0].transaction_type, "visit_checkin")
+		self.assertIn("Customer tidak ditemukan", logs[0].reason)
+		self.assertIn(op_uuid, logs[0].local_payload)
+		self.assertFalse(logs[0].decision)
+
+		frappe.set_user(self.user_sales1)
+		replay = sync_api.push(operations=[op])["data"]["results"][0]
+		self.assertEqual(replay["status"], "failed")
+		frappe.set_user("Administrator")
+		self.assertEqual(
+			frappe.db.count("Queue Action Log", {"transaction_uuid": op_uuid}), 1
+		)

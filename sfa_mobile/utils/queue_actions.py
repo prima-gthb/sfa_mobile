@@ -111,7 +111,54 @@ def action_data(doc):
 		"server_value": doc.server_value,
 		"device_id": doc.device_id,
 		"app_version": doc.app_version,
+		"decision": doc.get("decision"),
+		"decision_reference": doc.get("decision_reference"),
+		"decision_reason": doc.get("decision_reason"),
+		"decided_by": doc.get("decided_by"),
+		"decided_at": doc.get("decided_at"),
 	}
+
+
+def review_decisions_for_user(user, limit=200):
+	if not user:
+		return []
+	rows = frappe.get_all(
+		"Queue Action Log",
+		filters={
+			"user": user,
+			"action_type": ACTION_REVIEW,
+			"decision": ["is", "set"],
+		},
+		fields=[
+			"name",
+			"action_uuid",
+			"transaction_type",
+			"transaction_uuid",
+			"decision",
+			"decision_reference",
+			"decision_reason",
+			"decided_by",
+			"decided_at",
+			"reason",
+		],
+		order_by="decided_at desc, modified desc",
+		limit=limit,
+	)
+	return [
+		{
+			"name": row.name,
+			"action_uuid": row.action_uuid,
+			"transaction_type": row.transaction_type,
+			"transaction_uuid": row.transaction_uuid,
+			"decision": row.decision,
+			"decision_reference": row.decision_reference,
+			"decision_reason": row.decision_reason,
+			"decided_by": row.decided_by,
+			"decided_at": str(row.decided_at) if row.decided_at else None,
+			"reason": row.reason,
+		}
+		for row in rows
+	]
 
 
 def _validate_payload(payload):
