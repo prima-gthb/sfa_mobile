@@ -37,6 +37,7 @@ class TestSyncPullPagination(SFATestCase):
 		cls._bulk_insert_customers()
 		cls._bulk_insert_boundary_customers()
 		cls._bulk_insert_items()
+		cls._bulk_insert_bins()
 
 	@classmethod
 	def _bulk_insert_customers(cls):
@@ -231,6 +232,68 @@ class TestSyncPullPagination(SFATestCase):
 		]
 		frappe.db.bulk_insert("Item", fields, values)
 
+	@classmethod
+	def _stock_warehouse(cls):
+		warehouses = frappe.get_all(
+			"Warehouse",
+			filters={"company": cls.company, "is_group": 0, "disabled": 0},
+			limit=1,
+			pluck="name",
+		)
+		if warehouses:
+			return warehouses[0]
+		abbr = frappe.get_cached_value("Company", cls.company, "abbr")
+		doc = frappe.get_doc(
+			{
+				"doctype": "Warehouse",
+				"warehouse_name": f"SFA Page Test WH {cls.suffix}",
+				"company": cls.company,
+			}
+		)
+		doc.insert()
+		return doc.name
+
+	@classmethod
+	def _bulk_insert_bins(cls):
+		cls.stock_warehouse = cls._stock_warehouse()
+		cls._add_user_permission(cls.user_sales1, "Warehouse", cls.stock_warehouse)
+		fields = [
+			"name",
+			"creation",
+			"modified",
+			"owner",
+			"modified_by",
+			"docstatus",
+			"idx",
+			"item_code",
+			"warehouse",
+			"actual_qty",
+			"reserved_qty",
+			"projected_qty",
+			"stock_uom",
+			"company",
+		]
+		values = [
+			(
+				f"sfa-bin-{i:04d}-{cls.suffix}",
+				SHARED_MODIFIED,
+				SHARED_MODIFIED,
+				"Administrator",
+				"Administrator",
+				0,
+				0,
+				name,
+				cls.stock_warehouse,
+				10,
+				2,
+				8,
+				"Nos",
+				cls.company,
+			)
+			for i, name in enumerate(cls.extra_items, start=1)
+		]
+		frappe.db.bulk_insert("Bin", fields, values)
+
 	def _collect_pages(self, cursor_key, list_key, has_more_key, next_cursor_key):
 		names = []
 		pages = []
@@ -350,5 +413,45 @@ class TestSyncPullPagination(SFATestCase):
 			self.assertEqual(extra_seen, sorted(self.extra_items))
 			total_expected = frappe.db.count("Item", {"is_sales_item": 1})
 			self.assertEqual(len(names), total_expected)
+		finally:
+			frappe.set_user("Administrator")
+
+	def test_stock_snapshot_sent_for_every_item_page(self):
+		frappe.set_user(self.user_sales1)
+		try:
+			pages = 0
+			seen = set()
+			cursor = None
+			expected = set(self.extra_items)
+			while True:
+				pull = (
+					sync_api.pull(item_cursor=cursor)["data"]
+					if cursor
+					else sync_api.pull()["data"]
+				)
+				pages += 1
+				page_items = {row["name"] for row in pull["items"]}
+				page_extra = page_items & expected
+				self.assertTrue(page_extra)
+				stock_by_item = {}
+				for row in pull["stock_snapshot"]:
+					stock_by_item.setdefault(row["item_code"], []).append(row)
+				for name in page_extra:
+					rows = stock_by_item.get(name)
+					self.assertTrue(
+						rows, f"stok item {name} tidak dikirim di halaman {pages}"
+					)
+					row = rows[0]
+					self.assertEqual(row["warehouse"], self.stock_warehouse)
+					self.assertEqual(row["actual_qty"], 10)
+					self.assertEqual(row["available_qty"], 8)
+					self.assertEqual(row["projected_qty"], 8)
+					seen.add(name)
+				if not pull["items_has_more"]:
+					break
+				cursor = pull["next_item_cursor"]
+				self.assertTrue(cursor)
+			self.assertGreaterEqual(pages, 2)
+			self.assertEqual(seen, expected)
 		finally:
 			frappe.set_user("Administrator")

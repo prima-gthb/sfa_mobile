@@ -251,8 +251,8 @@ def pull(since=None, customer_cursor=None, item_cursor=None):
 	inactive_customers = _inactive_customers(user, is_field, territories)
 
 	inactive_item_codes = []
-	warehouses = []
-	stock_snapshot = []
+	warehouses = get_allowed_warehouses(require=False, ctx=ctx)
+	stock_snapshot = _stock_snapshot([row.name for row in items], warehouses)
 	pricing_rules = []
 	territory_rows = []
 	customer_groups = []
@@ -260,8 +260,6 @@ def pull(since=None, customer_cursor=None, item_cursor=None):
 	sales_orders = []
 	if first_page:
 		inactive_item_codes = get_inactive_item_codes(limit=5000)
-		warehouses = get_allowed_warehouses(require=False, ctx=ctx)
-		stock_snapshot = _stock_snapshot([row.name for row in items], warehouses)
 		pricing_rules = frappe.get_all(
 			"Pricing Rule",
 			filters={"disable": 0, "selling": 1},
