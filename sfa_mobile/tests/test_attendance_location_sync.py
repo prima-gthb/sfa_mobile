@@ -4,6 +4,8 @@ from datetime import timedelta
 from io import BytesIO
 
 import frappe
+from frappe.client import insert as client_insert
+from frappe.client import set_value as client_set_value
 from frappe.utils import add_to_date, get_datetime, now_datetime
 
 from sfa_mobile.api.v1 import attendance as attendance_api
@@ -365,6 +367,94 @@ class TestLocationApi(SFATestCase):
 		}
 		point.update(overrides)
 		return point
+
+	def _prepare_location_insert(self, label):
+		frappe.set_user(self.user_sales1)
+		location_api.give_consent(consent_given=1, consent_version="v1")
+		attendance_api.checkin(
+			latitude=-5.14,
+			longitude=119.43,
+			device_id="dev-loc-direct",
+			photo=self.make_photo(self.user_sales1, label),
+		)
+
+	def _prepare_isolated_location_user(self, key):
+		frappe.set_user("Administrator")
+		user = self._make_user(key, ["Sales User"])
+		employee = self._make_employee(key, user)
+		sales_person = self._make_sales_person(
+			f"_Test SFA SP {key} {self.suffix}",
+			parent=self.sp_manager_a,
+			is_group=0,
+			employee=employee,
+		)
+		frappe.db.delete("User Permission", {"user": user})
+		frappe.get_doc(
+			{
+				"doctype": "Location Consent",
+				"user": user,
+				"consent_given": 1,
+				"consent_version": "v1",
+			}
+		).insert()
+		frappe.get_doc(
+			{
+				"doctype": "Employee Checkin",
+				"employee": employee,
+				"employee_name": frappe.db.get_value("Employee", employee, "employee_name"),
+				"log_type": "IN",
+				"time": now_datetime(),
+				"device_id": "dev-loc-isolated",
+			}
+		).insert()
+		frappe.set_user(user)
+		return user, employee, sales_person
+
+	def _location_payload(self, **overrides):
+		payload = {
+			"doctype": "Location Log",
+			"point_uuid": str(uuid.uuid4()),
+			"user": frappe.session.user,
+			"recorded_at": str(now_datetime()),
+			"latitude": -5.14,
+			"longitude": 119.43,
+			"accuracy": 8,
+			"device_id": "dev-loc-direct",
+		}
+		payload.update(overrides)
+		return payload
+
+	def test_location_log_identity_filled_from_session_user(self):
+		user, employee, sales_person = self._prepare_isolated_location_user("loc_fill")
+		doc = client_insert(self._location_payload())
+		self.assertEqual(doc["user"], user)
+		self.assertEqual(doc["employee"], employee)
+		self.assertEqual(doc["sales_person"], sales_person)
+
+	def test_location_log_rejects_other_employee_or_sales_person(self):
+		user, employee, sales_person = self._prepare_isolated_location_user("loc_spoof")
+		with self.assertRaises(frappe.PermissionError):
+			client_insert(self._location_payload(employee=self.emp_sales2))
+		with self.assertRaises(frappe.PermissionError):
+			client_insert(self._location_payload(sales_person=self.sp_sales2))
+
+	def test_location_log_server_time_always_from_server(self):
+		self._prepare_location_insert("att-loc-time")
+		fake_time = "2000-01-01 00:00:00"
+		doc = client_insert(self._location_payload(server_time=fake_time))
+		self.assertEqual(doc["employee"], self.emp_sales1)
+		self.assertEqual(doc["sales_person"], self.sp_sales1)
+		self.assertNotEqual(str(doc["server_time"]), fake_time)
+		self.assertLess(
+			abs((get_datetime(doc["server_time"]) - now_datetime()).total_seconds()),
+			120,
+		)
+		frappe.set_user("Administrator")
+		client_set_value("Location Log", doc["name"], "server_time", "2001-01-01 00:00:00")
+		self.assertEqual(
+			str(frappe.db.get_value("Location Log", doc["name"], "server_time")),
+			str(doc["server_time"]),
+		)
 
 	def test_consent_push_window_and_idempotency(self):
 		frappe.set_user(self.user_sales1)
