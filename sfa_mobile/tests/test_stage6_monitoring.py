@@ -489,7 +489,7 @@ class SFAStage6MonitoringTestCase(SFATestCase):
 		self.assertEqual(
 			notification.preview_meets_condition(self.month_end_order), "Yes"
 		)
-		order_doc = frappe.get_doc("Sales Order", self.month_end_order)
+		order_doc = frappe.get_doc("Sales Order", self.month_end_order).as_dict()
 		self.assertTrue(rule.safe_eval("assign_condition", order_doc))
 		rule.apply_assign(order_doc)
 		todos = frappe.get_all(
