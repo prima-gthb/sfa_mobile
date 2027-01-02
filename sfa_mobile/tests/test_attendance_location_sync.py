@@ -1,8 +1,9 @@
 import time
 import uuid
+from datetime import timedelta
 
 import frappe
-from frappe.utils import add_to_date, now_datetime
+from frappe.utils import add_to_date, get_datetime, now_datetime
 
 from sfa_mobile.api.v1 import attendance as attendance_api
 from sfa_mobile.api.v1 import auth as auth_api
@@ -13,6 +14,10 @@ from sfa_mobile.utils.dates import parse_client_datetime
 
 
 class TestAttendanceApi(SFATestCase):
+	def _clear_checkins(self):
+		frappe.set_user("Administrator")
+		frappe.db.delete("Employee Checkin", {"employee": self.emp_sales1})
+
 	def test_attendance_checkin_checkout(self):
 		frappe.set_user(self.user_sales1)
 		status = attendance_api.status()
@@ -62,10 +67,11 @@ class TestAttendanceApi(SFATestCase):
 		self.assertIn(checkout["data"]["name"], names)
 
 	def test_attendance_offline_uuid_device_time_and_idempotency(self):
+		self._clear_checkins()
 		frappe.set_user(self.user_sales1)
 		in_uuid = str(uuid.uuid4())
 		out_uuid = str(uuid.uuid4())
-		base_time = add_to_date(now_datetime(), days=1).replace(
+		base_time = add_to_date(now_datetime(), days=-1).replace(
 			hour=8, minute=0, second=0, microsecond=0
 		)
 		in_time = base_time.strftime("%Y-%m-%d %H:%M:%S")
@@ -126,6 +132,149 @@ class TestAttendanceApi(SFATestCase):
 		)
 		self.assertEqual(
 			frappe.db.count("Employee Checkin", {"custom_sfa_uuid": out_uuid}), 1
+		)
+
+	def _set_attendance_time_settings(self, **values):
+		frappe.set_user("Administrator")
+		doc = frappe.get_single("SFA Settings")
+		backup = {key: doc.get(key) for key in values}
+
+		def restore():
+			frappe.set_user("Administrator")
+			current = frappe.get_single("SFA Settings")
+			for key, value in backup.items():
+				current.set(key, value)
+			current.save()
+
+		self.addCleanup(restore)
+		for key, value in values.items():
+			doc.set(key, value)
+		doc.save()
+
+	def test_offline_attendance_records_skew_late_sync_and_review(self):
+		self._clear_checkins()
+		self._set_attendance_time_settings(
+			device_time_skew_minutes=10, late_sync_minutes=30
+		)
+		frappe.set_user(self.user_sales1)
+		device_time = now_datetime() - timedelta(minutes=45)
+		checkin = attendance_api.checkin(
+			latitude=-5.14,
+			longitude=119.43,
+			accuracy=8,
+			device_id="dev-offline-flag",
+			device_time=device_time,
+			uuid=str(uuid.uuid4()),
+			photo=self.make_photo(self.user_sales1, "att-flag-in"),
+		)
+		self.assertEqual(checkin["status"], "success")
+		data = checkin["data"]
+		self.assertEqual(
+			get_datetime(data["time"]).replace(microsecond=0),
+			device_time.replace(microsecond=0),
+		)
+		self.assertGreaterEqual(data["custom_sfa_time_skew_seconds"], 45 * 60)
+		self.assertEqual(data["custom_sfa_time_skew_flagged"], 1)
+		self.assertEqual(data["custom_sfa_late_sync"], 1)
+		self.assertEqual(data["custom_sfa_review_required"], 1)
+		self.assertIn("time_skew", data["custom_sfa_review_reasons"])
+		self.assertIn("late_sync", data["custom_sfa_review_reasons"])
+		self.assertIsNotNone(data["custom_sfa_device_time"])
+		self.assertIsNotNone(data["custom_sfa_server_time"])
+
+		small_skew_time = now_datetime() - timedelta(minutes=2)
+		checkout = attendance_api.checkout(
+			latitude=-5.14,
+			longitude=119.43,
+			accuracy=8,
+			device_id="dev-offline-flag",
+			device_time=small_skew_time,
+			uuid=str(uuid.uuid4()),
+			photo=self.make_photo(self.user_sales1, "att-flag-out"),
+		)["data"]
+		self.assertEqual(
+			get_datetime(checkout["time"]).replace(microsecond=0),
+			small_skew_time.replace(microsecond=0),
+		)
+		self.assertEqual(checkout["custom_sfa_time_skew_flagged"], 0)
+		self.assertEqual(checkout["custom_sfa_late_sync"], 0)
+		self.assertEqual(checkout["custom_sfa_review_required"], 0)
+
+	def test_future_device_time_rejected_beyond_tolerance(self):
+		self._clear_checkins()
+		self._set_attendance_time_settings(
+			device_time_skew_minutes=10, late_sync_minutes=30
+		)
+		frappe.set_user(self.user_sales1)
+		future = now_datetime() + timedelta(minutes=30)
+		with self.assertRaises(frappe.ValidationError):
+			attendance_api.checkin(
+				latitude=-5.14,
+				longitude=119.43,
+				accuracy=8,
+				device_id="dev-future",
+				device_time=future,
+				uuid=str(uuid.uuid4()),
+				photo=self.make_photo(self.user_sales1, "att-future"),
+			)
+		self.assertEqual(
+			frappe.db.count("Employee Checkin", {"employee": self.emp_sales1}), 0
+		)
+
+		within_tolerance = now_datetime() + timedelta(minutes=5)
+		accepted = attendance_api.checkin(
+			latitude=-5.14,
+			longitude=119.43,
+			accuracy=8,
+			device_id="dev-future-ok",
+			device_time=within_tolerance,
+			uuid=str(uuid.uuid4()),
+			photo=self.make_photo(self.user_sales1, "att-future-ok"),
+		)
+		self.assertEqual(accepted["status"], "success")
+		self.assertEqual(
+			get_datetime(accepted["data"]["time"]).replace(microsecond=0),
+			within_tolerance.replace(microsecond=0),
+		)
+
+		with self.assertRaises(frappe.ValidationError):
+			attendance_api.checkout(
+				latitude=-5.14,
+				longitude=119.43,
+				accuracy=8,
+				device_id="dev-future-ok",
+				device_time=now_datetime() + timedelta(minutes=30),
+				uuid=str(uuid.uuid4()),
+				photo=self.make_photo(self.user_sales1, "att-future-out"),
+			)
+
+	def test_future_device_time_rejected_by_sync_push(self):
+		self._clear_checkins()
+		self._set_attendance_time_settings(
+			device_time_skew_minutes=10, late_sync_minutes=30
+		)
+		frappe.set_user(self.user_sales1)
+		uid = str(uuid.uuid4())
+		op = {
+			"op_uuid": uid,
+			"type": "attendance_checkin",
+			**sync_owner_fields(),
+			"payload": {
+				"uuid": uid,
+				"latitude": -5.14,
+				"longitude": 119.43,
+				"accuracy": 8,
+				"device_id": "dev-future-sync",
+				"device_time": (now_datetime() + timedelta(minutes=30)).isoformat(),
+				"is_mock_location": 0,
+				"photo": self.make_photo(self.user_sales1, "att-future-sync"),
+			},
+		}
+		res = sync_api.push(operations=[op])["data"]
+		self.assertEqual(res["results"][0]["status"], "failed")
+		self.assertIn("di depan server", res["results"][0]["message"])
+		self.assertEqual(
+			frappe.db.count("Employee Checkin", {"employee": self.emp_sales1}), 0
 		)
 
 
@@ -256,6 +405,11 @@ class TestSyncApi(SFATestCase):
 		self.assertEqual([row["status"] for row in res["results"]], ["success", "success"])
 		self.assertEqual(res["results"][0]["data"]["custom_sfa_uuid"], in_uuid)
 		self.assertEqual(res["results"][1]["data"]["log_type"], "OUT")
+		for row in res["results"]:
+			self.assertEqual(row["data"]["custom_sfa_late_sync"], 1)
+			self.assertEqual(row["data"]["custom_sfa_time_skew_flagged"], 1)
+			self.assertEqual(row["data"]["custom_sfa_review_required"], 1)
+			self.assertIn("late_sync", row["data"]["custom_sfa_review_reasons"])
 		replay = sync_api.push(operations=ops)["data"]
 		self.assertEqual([row["status"] for row in replay["results"]], ["exists", "exists"])
 		self.assertEqual(

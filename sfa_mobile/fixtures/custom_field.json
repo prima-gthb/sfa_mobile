@@ -595,5 +595,89 @@
   "insert_after": "custom_sfa_receipt_no",
   "module": "SFA Mobile",
   "no_copy": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Employee Checkin-custom_sfa_device_time",
+  "dt": "Employee Checkin",
+  "fieldname": "custom_sfa_device_time",
+  "label": "SFA Device Time",
+  "fieldtype": "Datetime",
+  "insert_after": "custom_sfa_outside_radius",
+  "module": "SFA Mobile",
+  "read_only": 1,
+  "no_copy": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Employee Checkin-custom_sfa_server_time",
+  "dt": "Employee Checkin",
+  "fieldname": "custom_sfa_server_time",
+  "label": "SFA Server Time",
+  "fieldtype": "Datetime",
+  "insert_after": "custom_sfa_device_time",
+  "module": "SFA Mobile",
+  "read_only": 1,
+  "no_copy": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Employee Checkin-custom_sfa_time_skew_seconds",
+  "dt": "Employee Checkin",
+  "fieldname": "custom_sfa_time_skew_seconds",
+  "label": "SFA Time Skew Seconds",
+  "fieldtype": "Int",
+  "insert_after": "custom_sfa_server_time",
+  "module": "SFA Mobile",
+  "read_only": 1,
+  "no_copy": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Employee Checkin-custom_sfa_time_skew_flagged",
+  "dt": "Employee Checkin",
+  "fieldname": "custom_sfa_time_skew_flagged",
+  "label": "SFA Time Skew Flagged",
+  "fieldtype": "Check",
+  "insert_after": "custom_sfa_time_skew_seconds",
+  "module": "SFA Mobile",
+  "read_only": 1,
+  "no_copy": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Employee Checkin-custom_sfa_late_sync",
+  "dt": "Employee Checkin",
+  "fieldname": "custom_sfa_late_sync",
+  "label": "SFA Late Sync",
+  "fieldtype": "Check",
+  "insert_after": "custom_sfa_time_skew_flagged",
+  "module": "SFA Mobile",
+  "read_only": 1,
+  "no_copy": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Employee Checkin-custom_sfa_review_required",
+  "dt": "Employee Checkin",
+  "fieldname": "custom_sfa_review_required",
+  "label": "SFA Review Required",
+  "fieldtype": "Check",
+  "insert_after": "custom_sfa_late_sync",
+  "module": "SFA Mobile",
+  "read_only": 1,
+  "no_copy": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Employee Checkin-custom_sfa_review_reasons",
+  "dt": "Employee Checkin",
+  "fieldname": "custom_sfa_review_reasons",
+  "label": "SFA Review Reasons",
+  "fieldtype": "Small Text",
+  "insert_after": "custom_sfa_review_required",
+  "module": "SFA Mobile",
+  "read_only": 1,
+  "no_copy": 1
  }
 ]

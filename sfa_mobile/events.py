@@ -34,9 +34,13 @@ def employee_checkin_before_insert(doc, method=None):
 	if getattr(doc, "custom_sfa_is_mock_location", 0) and settings.mock_location_action == "Block":
 		frappe.throw(_("Mock location terdeteksi. Absensi ditolak."), frappe.ValidationError)
 
-	from sfa_mobile.utils.attendance import evaluate_attendance_radius
+	from sfa_mobile.utils.attendance import (
+		apply_attendance_time_guards,
+		evaluate_attendance_radius,
+	)
 	from sfa_mobile.utils.field_guard import validate_photo
 
+	apply_attendance_time_guards(doc, settings)
 	doc.custom_sfa_photo = validate_photo(
 		doc.get("custom_sfa_photo"),
 		user=user,
