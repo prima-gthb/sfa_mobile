@@ -315,14 +315,17 @@ def _ensure_workflow(
 			).insert()
 
 	name = frappe.db.get_value(
-		"Workflow", {"document_type": doctype, "is_active": 1}, "name"
+		"Workflow", {"workflow_name": workflow_name, "document_type": doctype}, "name"
 	)
-	if name and name != workflow_name:
-		other = frappe.get_doc("Workflow", name)
-		if other.workflow_name != workflow_name:
-			other.is_active = 0
-			other.save()
-			name = None
+	if not name:
+		active_name = frappe.db.get_value(
+			"Workflow", {"document_type": doctype, "is_active": 1}, "name"
+		)
+		if active_name and active_name != workflow_name:
+			other = frappe.get_doc("Workflow", active_name)
+			if other.workflow_name != workflow_name:
+				other.is_active = 0
+				other.save()
 	doc = frappe.get_doc("Workflow", name) if name else frappe.new_doc("Workflow")
 	desired = {
 		"workflow_name": workflow_name,
