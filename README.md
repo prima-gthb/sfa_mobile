@@ -1872,3 +1872,12 @@ versi `1.1.2` dan pastikan pengajuan sales lain tidak muncul.
 - Kode: revert perubahan test Tahap 3 (backend tidak mengubah perilaku produksi).
 - Data: tidak ada data yang dibuat oleh layar status; antrean offline NOO/geo-tag di HP tetap
   berada di perangkat dan dapat dikirim ulang setelah server lama terpasang.
+
+## Perbaikan antrean, paginasi, waktu, dan outlet nonaktif
+
+Perubahan skema: field `Store Visit.device_duration_minutes`, field `SFA Settings.visit_duration_mismatch_minutes`, dan Custom Field Employee Checkin (`custom_sfa_device_time`, `custom_sfa_server_time`, `custom_sfa_time_skew_seconds`, `custom_sfa_time_skew_flagged`, `custom_sfa_late_sync`, `custom_sfa_review_required`, `custom_sfa_review_reasons`). Jalankan `bench --site <site> migrate` setelah update.
+
+- `sync.pull` menerima `customer_cursor`/`item_cursor` dengan urutan stabil `modified + name`, mengembalikan `has_more`, `customers_has_more`, `items_has_more`, `next_customer_cursor`, `next_item_cursor`. Halaman outlet = `sync_page_size` (maks 1000), halaman item = 1000. Halaman pertama tetap membawa master lain sehingga aplikasi versi lama tetap berfungsi.
+- `sync.pull` mengirim `inactive_customers` (outlet disabled atau territory di luar cakupan user) pada setiap halaman.
+- `Store Visit`: `checkin_time`/`checkout_time` tetap waktu server; `device_duration_minutes` dihitung dari waktu perangkat; review `duration_mismatch` bila selisih durasi server vs perangkat melebihi `visit_duration_mismatch_minutes` (default 15). Laporan **SFA Visit Review**, `visit.detail`, dan `supervision.visits` menampilkan kedua durasi.
+- `Employee Checkin`: absensi offline tetap memakai jam perangkat; selisih waktu dan late sync dicatat serta ditandai review memakai `device_time_skew_minutes`/`late_sync_minutes`; waktu perangkat di depan server melebihi `device_time_skew_minutes` ditolak.
