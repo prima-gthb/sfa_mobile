@@ -1,3 +1,5 @@
+import json
+
 import frappe
 from frappe import _
 from frappe.model.document import Document
@@ -14,7 +16,7 @@ from sfa_mobile.utils.field_guard import (
 from sfa_mobile.utils.geo import has_coordinates, haversine_meters, validate_coordinates
 
 MANAGER_ROLES = {"Sales Manager", "System Manager"}
-IMMUTABLE_FIELDS = (
+SERVER_LOCKED_FIELDS = (
 	"uuid",
 	"customer",
 	"sales_person",
@@ -28,6 +30,7 @@ IMMUTABLE_FIELDS = (
 	"review_required",
 	"review_reasons",
 )
+EVIDENCE_FIELDS = ("latitude", "longitude", "accuracy", "photo")
 
 
 class GeoTagRequest(Document):
@@ -84,9 +87,26 @@ class GeoTagRequest(Document):
 			return
 		if not is_manager and self.owner != frappe.session.user:
 			frappe.throw(_("Anda hanya dapat mengubah usulan milik sendiri."), frappe.PermissionError)
-		for field in IMMUTABLE_FIELDS:
+		for field in SERVER_LOCKED_FIELDS:
 			if self.get(field) != before.get(field):
 				frappe.throw(_("Field {0} tidak dapat diubah.").format(field), frappe.ValidationError)
+		changed_evidence = [
+			field
+			for field in EVIDENCE_FIELDS
+			if self.get(field) != before.get(field)
+		]
+		if changed_evidence and not is_manager:
+			frappe.throw(
+				_(
+					"Data bukti geo-tag (koordinat, akurasi, foto) tidak dapat diubah "
+					"setelah dibuat. Buat pengajuan baru untuk koreksi."
+				),
+				frappe.ValidationError,
+			)
+		if changed_evidence and is_manager:
+			self._revalidate_evidence(changed_evidence)
+			self._append_evidence_history(before, changed_evidence)
+			self.flags.sfa_evidence_changed = True
 		action = self._server_action()
 		if action == "review" and not is_manager:
 			frappe.throw(
@@ -138,3 +158,53 @@ class GeoTagRequest(Document):
 			self.distance_from_existing_m = round(dist, 1)
 		else:
 			self.distance_from_existing_m = None
+
+	def _revalidate_evidence(self, changed_fields):
+		settings = get_settings()
+		validate_coordinates(self.latitude, self.longitude)
+		validate_gps_accuracy(self.accuracy, settings, "koreksi pengajuan geo-tag")
+		validate_mock_location(
+			self.is_mock_location, settings, "Koreksi pengajuan geo-tag"
+		)
+		if "photo" in changed_fields:
+			self.photo = validate_photo(
+				self.photo,
+				user=frappe.session.user,
+				label="Foto geo-tag",
+				required=False,
+				ignore_doctype=self.doctype,
+				ignore_name=self.name,
+			)
+		self._compute_distance()
+
+	def _append_evidence_history(self, before, changed_fields):
+		history = []
+		if before and before.get("evidence_change_log"):
+			try:
+				decoded = json.loads(before.evidence_change_log)
+				if isinstance(decoded, list):
+					history = decoded
+			except (TypeError, ValueError):
+				history = []
+		changed_at = now_datetime().isoformat()
+		for field in changed_fields:
+			history.append(
+				{
+					"field": field,
+					"old": before.get(field) if before else None,
+					"new": self.get(field),
+					"changed_by": frappe.session.user,
+					"changed_at": changed_at,
+				}
+			)
+		self.evidence_change_log = json.dumps(history, ensure_ascii=False, default=str)
+
+	def on_update(self):
+		if not self.flags.get("sfa_evidence_changed"):
+			return
+		before = self._doc_before_save
+		if before:
+			version = frappe.new_doc("Version")
+			if version.update_version_info(before, self):
+				version.insert(ignore_permissions=True)
+		self.flags.ignore_version = True

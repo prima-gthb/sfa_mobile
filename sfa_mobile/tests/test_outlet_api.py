@@ -2,6 +2,7 @@ import uuid
 
 import frappe
 from frappe.client import set_value
+from frappe.utils import get_datetime
 from frappe.utils import now_datetime
 
 from sfa_mobile.api.v1 import outlet as outlet_api
@@ -353,6 +354,156 @@ class TestOutletApi(SFATestCase):
 		self.assertIn(other_noo["name"], {row["name"] for row in manager_requests})
 		self.assertIn(geo_own["name"], {row["name"] for row in manager_geo})
 		self.assertIn(geo_other["name"], {row["name"] for row in manager_geo})
+
+
+	def test_requester_cannot_change_evidence_via_desk_or_rest(self):
+		frappe.set_user(self.user_sales1)
+		req = self._create_noo(self.user_sales1)["data"]
+		req_name = req["name"]
+		for field, value in (
+			("prospect_name", f"Nama Diubah {uuid.uuid4().hex[:6]}"),
+			("phone", "08999999999"),
+			("latitude", -5.99),
+			("longitude", 119.99),
+			("accuracy", 99),
+			("photo", "/private/files/diubah.jpg"),
+		):
+			with self.assertRaises(frappe.ValidationError, msg=field):
+				set_value("Outlet Request", req_name, field, value)
+			self.assertEqual(
+				frappe.db.get_value("Outlet Request", req_name, field),
+				req.get(field),
+				field,
+			)
+		frappe.set_user(self.user_sales1)
+		doc = frappe.get_doc("Outlet Request", req_name)
+		doc.latitude = -5.98
+		with self.assertRaises(frappe.ValidationError):
+			doc.save()
+
+		tag = outlet_api.create_geo_tag(
+			uuid=str(uuid.uuid4()),
+			customer=self.customer_a1,
+			latitude=-5.1410,
+			longitude=119.4310,
+			accuracy=5,
+			device_time=now_datetime(),
+			photo=self.make_photo(self.user_sales1, "geo-lock"),
+		)["data"]
+		for field, value in (
+			("latitude", -5.88),
+			("longitude", 119.88),
+			("accuracy", 88),
+			("photo", "/private/files/diubah.jpg"),
+		):
+			with self.assertRaises(frappe.ValidationError, msg=field):
+				set_value("Geo Tag Request", tag["name"], field, value)
+			self.assertEqual(
+				frappe.db.get_value("Geo Tag Request", tag["name"], field),
+				tag.get(field),
+				field,
+			)
+		frappe.set_user(self.user_sales1)
+		tag_doc = frappe.get_doc("Geo Tag Request", tag["name"])
+		tag_doc.latitude = -5.87
+		with self.assertRaises(frappe.ValidationError):
+			tag_doc.save()
+
+	def test_manager_correction_revalidates_and_records_history(self):
+		frappe.set_user(self.user_sales1)
+		req = self._create_noo(self.user_sales1)["data"]
+		req_name = req["name"]
+		version_before = frappe.db.count(
+			"Version", {"ref_doctype": "Outlet Request", "docname": req_name}
+		)
+
+		frappe.set_user(self.user_manager_a)
+		doc = frappe.get_doc("Outlet Request", req_name)
+		doc.prospect_name = f"_Test SFA Koreksi {uuid.uuid4().hex[:6]}"
+		doc.phone = "081277778888"
+		doc.latitude = -5.1550
+		doc.longitude = 119.4550
+		doc.accuracy = 7
+		doc.photo = self.make_photo(self.user_manager_a, "noo-mgr")
+		doc.save()
+		doc.reload()
+		self.assertEqual(doc.prospect_name, doc.prospect_name)
+		self.assertAlmostEqual(doc.latitude, -5.1550, places=4)
+		self.assertAlmostEqual(doc.longitude, 119.4550, places=4)
+		self.assertEqual(doc.accuracy, 7)
+		self.assertIn("/private/files/", doc.photo)
+		version_after = frappe.db.count(
+			"Version", {"ref_doctype": "Outlet Request", "docname": req_name}
+		)
+		self.assertGreater(version_after, version_before)
+		versions = frappe.get_all(
+			"Version",
+			filters={"ref_doctype": "Outlet Request", "docname": req_name},
+			fields=["data"],
+			order_by="creation desc",
+			limit=1,
+		)
+		self.assertIn("latitude", versions[0].data)
+		self.assertIn("-5.155", versions[0].data)
+
+		frappe.set_user(self.user_manager_a)
+		doc = frappe.get_doc("Outlet Request", req_name)
+		doc.latitude = 999
+		doc.longitude = 999
+		with self.assertRaises(frappe.ValidationError):
+			doc.save()
+		doc = frappe.get_doc("Outlet Request", req_name)
+		customer = frappe.get_doc("Customer", self.customer_a1)
+		doc.prospect_name = f"_Test SFA Duplikat Koreksi {uuid.uuid4().hex[:6]}"
+		doc.phone = "081211112222"
+		doc.latitude = customer.custom_sfa_latitude
+		doc.longitude = customer.custom_sfa_longitude
+		with self.assertRaises(frappe.ValidationError):
+			doc.save()
+
+		approved = outlet_api.review_request(req_name, "approve", review_notes="OK")
+		self.assertEqual(approved["data"]["request"]["status"], "Approved")
+		customer_name = approved["data"]["customer"]
+		self.assertAlmostEqual(
+			frappe.db.get_value("Customer", customer_name, "custom_sfa_latitude"),
+			-5.1550,
+			places=4,
+		)
+
+		frappe.set_user(self.user_sales1)
+		tag = outlet_api.create_geo_tag(
+			uuid=str(uuid.uuid4()),
+			customer=self.customer_a1,
+			latitude=-5.1410,
+			longitude=119.4310,
+			accuracy=5,
+			device_time=now_datetime(),
+			photo=self.make_photo(self.user_sales1, "geo-mgr-orig"),
+		)["data"]
+		tag_versions = frappe.db.count(
+			"Version", {"ref_doctype": "Geo Tag Request", "docname": tag["name"]}
+		)
+		frappe.set_user(self.user_manager_a)
+		tag_doc = frappe.get_doc("Geo Tag Request", tag["name"])
+		tag_doc.latitude = -5.1450
+		tag_doc.longitude = 119.4450
+		tag_doc.accuracy = 6
+		tag_doc.photo = self.make_photo(self.user_manager_a, "geo-mgr")
+		tag_doc.save()
+		tag_doc.reload()
+		self.assertAlmostEqual(tag_doc.latitude, -5.1450, places=4)
+		self.assertAlmostEqual(tag_doc.longitude, 119.4450, places=4)
+		self.assertIsNotNone(tag_doc.distance_from_existing_m)
+		self.assertGreater(
+			frappe.db.count(
+				"Version", {"ref_doctype": "Geo Tag Request", "docname": tag["name"]}
+			),
+			tag_versions,
+		)
+		tag_doc.latitude = 999
+		tag_doc.longitude = 999
+		with self.assertRaises(frappe.ValidationError):
+			tag_doc.save()
 
 	def test_offline_sync_push_outlet_request_and_geo_tag_with_photo(self):
 		frappe.set_user(self.user_sales1)

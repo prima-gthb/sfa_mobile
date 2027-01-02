@@ -39,7 +39,8 @@
   "reviewed_by",
   "reviewed_at",
   "column_break_review",
-  "review_notes"
+  "review_notes",
+  "evidence_change_log"
  ],
  "fields": [
   {
@@ -252,6 +253,12 @@
    "fieldname": "review_notes",
    "fieldtype": "Small Text",
    "label": "Review Notes"
+  },
+  {
+   "fieldname": "evidence_change_log",
+   "fieldtype": "Long Text",
+   "label": "Riwayat Perubahan Bukti",
+   "read_only": 1
   }
  ],
  "links": [],
