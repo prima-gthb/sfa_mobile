@@ -455,3 +455,59 @@ class TestSyncPullPagination(SFATestCase):
 			self.assertEqual(seen, expected)
 		finally:
 			frappe.set_user("Administrator")
+
+	def test_resume_page_still_sends_extras_when_requested(self):
+		frappe.set_user("Administrator")
+		disabled_item = frappe.get_doc(
+			{
+				"doctype": "Item",
+				"item_code": f"SFA-PAGE-DISABLED-{self.suffix}",
+				"item_name": f"SFA Page Disabled {self.suffix}",
+				"item_group": self.item_group,
+				"stock_uom": "Nos",
+				"is_stock_item": 1,
+				"is_sales_item": 1,
+				"disabled": 1,
+			}
+		).insert()
+		frappe.set_user(self.user_sales1)
+		try:
+			first = sync_api.pull()["data"]
+			self.assertTrue(first["warehouses"])
+			self.assertIn(disabled_item.name, first["inactive_item_codes"])
+
+			resumed = sync_api.pull(
+				customer_cursor=first["next_customer_cursor"],
+				item_cursor=first["next_item_cursor"],
+				include_extras=True,
+			)["data"]
+			self.assertEqual(resumed["warehouses"], first["warehouses"])
+			self.assertEqual(
+				resumed["inactive_item_codes"], first["inactive_item_codes"]
+			)
+			self.assertIn(disabled_item.name, resumed["inactive_item_codes"])
+			self.assertEqual(resumed["pricing_rules"], first["pricing_rules"])
+			self.assertEqual(resumed["sales_orders"], first["sales_orders"])
+			self.assertEqual(resumed["territories"], first["territories"])
+			self.assertIsInstance(resumed["stock_snapshot"], list)
+
+			skipped = sync_api.pull(
+				customer_cursor=first["next_customer_cursor"],
+				item_cursor=first["next_item_cursor"],
+				include_extras=False,
+			)["data"]
+			self.assertEqual(skipped["warehouses"], [])
+			self.assertEqual(skipped["inactive_item_codes"], [])
+			self.assertEqual(skipped["pricing_rules"], [])
+			self.assertEqual(skipped["sales_orders"], [])
+			self.assertIsInstance(skipped["stock_snapshot"], list)
+
+			legacy = sync_api.pull(
+				customer_cursor=first["next_customer_cursor"],
+				item_cursor=first["next_item_cursor"],
+			)["data"]
+			self.assertEqual(legacy["warehouses"], [])
+			self.assertEqual(legacy["inactive_item_codes"], [])
+			self.assertEqual(legacy["pricing_rules"], [])
+		finally:
+			frappe.set_user("Administrator")

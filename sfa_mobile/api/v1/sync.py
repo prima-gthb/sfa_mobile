@@ -138,6 +138,21 @@ def _encode_cursor(row):
 	)
 
 
+def _parse_flag(value):
+	if value is None:
+		return None
+	if isinstance(value, bool):
+		return value
+	if isinstance(value, (int, float)):
+		return bool(int(value))
+	raw = str(value).strip().lower()
+	if raw in ("1", "true", "yes", "on"):
+		return True
+	if raw in ("0", "false", "no", "off"):
+		return False
+	return None
+
+
 def _cursor_filter(cursor):
 	if not cursor:
 		return None
@@ -226,7 +241,7 @@ def _pull_items(position):
 
 
 @frappe.whitelist()
-def pull(since=None, customer_cursor=None, item_cursor=None):
+def pull(since=None, customer_cursor=None, item_cursor=None, include_extras=None):
 	require_roles(LIST_ROLES)
 	user = frappe.session.user
 	ctx = get_user_context()
@@ -237,6 +252,8 @@ def pull(since=None, customer_cursor=None, item_cursor=None):
 	customer_position = _decode_cursor(customer_cursor, "outlet")
 	item_position = _decode_cursor(item_cursor, "item")
 	first_page = not customer_cursor and not item_cursor
+	include_extras_flag = _parse_flag(include_extras)
+	send_extras = first_page if include_extras_flag is None else include_extras_flag
 
 	territories = ctx["territories"]
 	if territories is None:
@@ -251,15 +268,17 @@ def pull(since=None, customer_cursor=None, item_cursor=None):
 	inactive_customers = _inactive_customers(user, is_field, territories)
 
 	inactive_item_codes = []
-	warehouses = get_allowed_warehouses(require=False, ctx=ctx)
-	stock_snapshot = _stock_snapshot([row.name for row in items], warehouses)
+	allowed_warehouses = get_allowed_warehouses(require=False, ctx=ctx)
+	stock_snapshot = _stock_snapshot([row.name for row in items], allowed_warehouses)
+	warehouses = []
 	pricing_rules = []
 	territory_rows = []
 	customer_groups = []
 	price_lists = []
 	sales_orders = []
-	if first_page:
+	if send_extras:
 		inactive_item_codes = get_inactive_item_codes(limit=5000)
+		warehouses = allowed_warehouses
 		pricing_rules = frappe.get_all(
 			"Pricing Rule",
 			filters={"disable": 0, "selling": 1},
