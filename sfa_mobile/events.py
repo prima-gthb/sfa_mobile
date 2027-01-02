@@ -4,6 +4,59 @@ from frappe.utils import cint
 
 SFA_ROLES = {"Sales User", "Canvasser"}
 HR_ROLES = {"HR User", "HR Manager", "System Manager"}
+EXPENSE_APPROVAL_ROLES = {
+	"Sales Manager",
+	"HR User",
+	"HR Manager",
+	"Expense Approver",
+	"System Manager",
+}
+
+
+def _can_approve_expense_claim(doc, user):
+	if user == (doc.get("expense_approver") or "").strip():
+		return True
+	return bool(set(frappe.get_roles(user)) & EXPENSE_APPROVAL_ROLES)
+
+
+def expense_claim_has_permission(doc=None, ptype=None, user=None, debug=False):
+	user = user or frappe.session.user
+	if user == "Administrator" or not doc or ptype not in ("write", "create"):
+		return True
+	approval_status = (doc.get("approval_status") or "").strip()
+	if ptype == "create" or doc.is_new():
+		return (
+			not approval_status
+			or approval_status == "Draft"
+			or _can_approve_expense_claim(doc, user)
+		)
+	previous = frappe.db.get_value("Expense Claim", doc.name, "approval_status")
+	if approval_status == (previous or "").strip():
+		return True
+	return _can_approve_expense_claim(doc, user)
+
+
+def expense_claim_validate(doc, method=None):
+	user = frappe.session.user
+	if user == "Administrator":
+		return
+	approval_status = (doc.get("approval_status") or "").strip()
+	if doc.is_new():
+		if approval_status and approval_status != "Draft":
+			frappe.throw(
+				_("Pengajuan biaya baru harus berstatus Draft."), frappe.PermissionError
+			)
+		return
+	before = doc.get_doc_before_save()
+	previous = (before.get("approval_status") or "").strip() if before else ""
+	if approval_status == previous:
+		return
+	if _can_approve_expense_claim(doc, user):
+		return
+	frappe.throw(
+		_("Persetujuan biaya hanya dapat dilakukan oleh approver di Desk."),
+		frappe.PermissionError,
+	)
 
 
 def employee_checkin_before_insert(doc, method=None):

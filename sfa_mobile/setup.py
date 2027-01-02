@@ -515,6 +515,13 @@ def ensure_role():
 def apply_role_permissions():
 	for doctype, role, if_owner, flags in PERMISSION_CHANGES:
 		_set_custom_perm(doctype, role, if_owner=if_owner, flags=flags)
+	_set_custom_perm(
+		"Expense Claim",
+		"Sales Manager",
+		if_owner=0,
+		flags={"read": 1, "write": 1},
+		permlevel=1,
+	)
 	frappe.clear_cache()
 
 

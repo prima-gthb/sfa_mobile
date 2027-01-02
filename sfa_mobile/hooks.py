@@ -55,9 +55,16 @@ has_permission = {
 
 # Document Events
 # ---------------
+has_permission = {
+	"Expense Claim": "sfa_mobile.events.expense_claim_has_permission",
+}
+
 doc_events = {
 	"Employee Checkin": {
 		"before_insert": "sfa_mobile.events.employee_checkin_before_insert",
+	},
+	"Expense Claim": {
+		"validate": "sfa_mobile.events.expense_claim_validate",
 	},
 	"Sales Order": {
 		"validate": "sfa_mobile.events.sales_order_validate",
