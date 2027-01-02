@@ -79,6 +79,8 @@ class SFAStage6MonitoringTestCase(SFATestCase):
 		).insert()
 
 		cls.created_docs = []
+		cls.wh_vehicle = cls._make_vehicle_warehouse()
+		cls.created_docs.append(("Warehouse", cls.wh_vehicle))
 
 		cls.original_invoice = cls._make_invoice(
 			cls.customer_a1,
@@ -216,15 +218,12 @@ class SFAStage6MonitoringTestCase(SFATestCase):
 			}
 		)
 		doc.insert(ignore_permissions=True)
-		updates = {"docstatus": 1}
-		if split_flag:
-			updates.update(
-				{
-					"custom_sfa_split_invoice_flag": split_flag,
-					"custom_sfa_split_invoice_total": split_total,
-					"custom_sfa_split_invoice_count": split_count,
-				}
-			)
+		updates = {
+			"docstatus": 1,
+			"custom_sfa_split_invoice_flag": split_flag,
+			"custom_sfa_split_invoice_total": split_total,
+			"custom_sfa_split_invoice_count": split_count,
+		}
 		frappe.db.set_value(
 			"Sales Order", doc.name, updates, update_modified=False
 		)
@@ -261,6 +260,19 @@ class SFAStage6MonitoringTestCase(SFATestCase):
 		return doc.name
 
 	@classmethod
+	def _make_vehicle_warehouse(cls):
+		doc = frappe.get_doc(
+			{
+				"doctype": "Warehouse",
+				"warehouse_name": f"_Test SFA S6 Vehicle {cls.suffix}",
+				"company": cls.company,
+				"warehouse_type": "Vehicle",
+			}
+		)
+		doc.insert()
+		return doc.name
+
+	@classmethod
 	def _make_closed_canvass_session(cls):
 		doc = frappe.get_doc(
 			{
@@ -271,6 +283,7 @@ class SFAStage6MonitoringTestCase(SFATestCase):
 				"employee": cls.emp_sales1,
 				"user": cls.user_sales1,
 				"company": cls.company,
+				"vehicle_warehouse": cls.wh_vehicle,
 				"status": "Open",
 				"opening_cash": 10000,
 			}
