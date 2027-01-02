@@ -458,6 +458,49 @@ class SFAPaymentLimitTestCase(SFATestCase):
 				{"company": self.company, "from_date": self.today, "to_date": self.today}
 			)
 
+	def test_report_scope_blocks_cross_team_and_company_leaks(self):
+		frappe.set_user("Administrator")
+		manager = self._make_user("paymgrco", ["Sales Manager"])
+		self._add_user_permission(manager, "Sales Person", self.sp_manager_b)
+		frappe.set_user(manager)
+		with self.assertRaises(frappe.PermissionError):
+			execute_to_daily_deposit(
+				{
+					"company": self.company,
+					"from_date": self.today,
+					"to_date": self.today,
+					"sales_person": self.sp_sales1,
+				}
+			)
+
+		frappe.set_user("Administrator")
+		other_company = frappe.get_all(
+			"Company",
+			filters={"name": ["!=", self.company]},
+			pluck="name",
+			limit=1,
+		)[0]
+		accounts = self._make_user("payaccco", ["Accounts User"])
+		self._add_user_permission(accounts, "Company", other_company)
+		frappe.set_user(accounts)
+		with self.assertRaises(frappe.PermissionError):
+			execute_to_daily_deposit(
+				{
+					"company": self.company,
+					"from_date": self.today,
+					"to_date": self.today,
+					"sales_person": self.sp_sales1,
+				}
+			)
+		_columns, data, _message, _chart, _summary = execute_to_daily_deposit(
+			{
+				"from_date": self.today,
+				"to_date": self.today,
+				"sales_person": self.sp_sales1,
+			}
+		)
+		self.assertEqual(data, [])
+
 	def test_cash_payment_does_not_require_transfer_proof(self):
 		invoice = self._make_invoice(100000)
 		res = self._payment_draft(invoice, 30000, mode="Cash")

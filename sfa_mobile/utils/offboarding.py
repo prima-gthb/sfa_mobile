@@ -39,7 +39,10 @@ def receivables_by_customer(sales_person, company=None):
 		return []
 	filters = {"docstatus": 1, "outstanding_amount": [">", 0], "is_return": 0}
 	if company:
-		filters["company"] = company
+		if isinstance(company, (list, tuple, set)):
+			filters["company"] = ["in", list(company)]
+		else:
+			filters["company"] = company
 	invoices = frappe.get_all(
 		"Sales Invoice",
 		filters=filters,

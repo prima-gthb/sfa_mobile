@@ -4,6 +4,10 @@ from frappe.utils import flt
 
 from sfa_mobile.utils.context import require_roles
 from sfa_mobile.utils.offboarding import receivables_by_customer
+from sfa_mobile.utils.supervision import (
+	resolve_report_company_filter,
+	resolve_report_sales_person_filter,
+)
 
 
 def execute(filters=None):
@@ -12,7 +16,9 @@ def execute(filters=None):
 	sales_person = filters.get("sales_person")
 	if not sales_person:
 		frappe.throw(_("Sales Person wajib dipilih."), frappe.ValidationError)
-	rows = receivables_by_customer(sales_person, company=filters.get("company"))
+	resolve_report_sales_person_filter(sales_person)
+	companies = resolve_report_company_filter(filters.get("company"))
+	rows = receivables_by_customer(sales_person, company=companies)
 	columns = [
 		{"label": _("Outlet"), "fieldname": "customer", "fieldtype": "Link", "options": "Customer", "width": 150},
 		{"label": _("Nama Outlet"), "fieldname": "customer_name", "fieldtype": "Data", "width": 200},

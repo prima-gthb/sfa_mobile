@@ -162,6 +162,77 @@ def resolve_scope_sales_persons(sales_person=None, user=None):
 	}
 
 
+def resolve_report_company_filter(company=None, user=None):
+	"""Scope laporan menurut User Permission Company. None berarti tanpa batas."""
+	user = user or frappe.session.user
+	if user == "Administrator":
+		return [company] if company else None
+	allowed = user_permission_docs("Company", user=user)
+	if allowed:
+		if company and company not in allowed:
+			frappe.throw(_("Perusahaan berada di luar izin Anda."), frappe.PermissionError)
+		return [company] if company else list(allowed)
+	return [company] if company else None
+
+
+def resolve_report_sales_person_filter(sales_person=None, user=None):
+	"""Scope laporan menurut User Permission Sales Person.
+
+	Sales Manager/System Manager/Administrator memakai scope tim yang ketat.
+	Role lain (mis. Accounts User) dibatasi bila punya User Permission Sales Person.
+	None berarti tanpa batas.
+	"""
+	user = user or frappe.session.user
+	roles = set(frappe.get_roles(user))
+	if user == "Administrator" or "System Manager" in roles or "Sales Manager" in roles:
+		scope = resolve_scope_sales_persons(sales_person, user=user)
+		return scope["names"]
+	allowed_docs = user_permission_docs("Sales Person", user=user)
+	if allowed_docs:
+		allowed = allowed_sales_person_names(user=user) or set()
+		if not allowed:
+			frappe.throw(
+				_("User Permission Sales Person belum diatur untuk akun ini."),
+				frappe.PermissionError,
+			)
+		if sales_person:
+			if not frappe.db.exists("Sales Person", sales_person):
+				frappe.throw(_("Sales Person tidak ditemukan."), frappe.DoesNotExistError)
+			if cint(frappe.db.get_value("Sales Person", sales_person, "is_group")):
+				frappe.throw(_("Sales Person harus berupa leaf."), frappe.ValidationError)
+			if sales_person not in allowed:
+				frappe.throw(_("Sales Person berada di luar tim Anda."), frappe.PermissionError)
+			return [sales_person]
+		return list(allowed)
+	if sales_person:
+		if not frappe.db.exists("Sales Person", sales_person):
+			frappe.throw(_("Sales Person tidak ditemukan."), frappe.DoesNotExistError)
+		if cint(frappe.db.get_value("Sales Person", sales_person, "is_group")):
+			frappe.throw(_("Sales Person harus berupa leaf."), frappe.ValidationError)
+		return [sales_person]
+	return None
+
+
+def _apply_company_filter(filters, companies):
+	if companies is not None:
+		filters["company"] = ["in", list(companies)]
+	return filters
+
+
+def _filter_sales_person_rows_by_company(sp_rows, companies):
+	if companies is None:
+		return sp_rows
+	allowed = set(companies)
+	if not allowed:
+		return []
+	result = []
+	for row in sp_rows:
+		profile = sales_person_profile(row)
+		if profile.get("company") in allowed:
+			result.append(row)
+	return result
+
+
 def sales_person_profile(sp_row):
 	employee = None
 	user = None
@@ -248,7 +319,7 @@ def _customer_sales_person_map(customers):
 	return get_customer_sales_person_map(customers)
 
 
-def get_sales_breakdown(from_date, to_date, names):
+def get_sales_breakdown(from_date, to_date, names, companies=None):
 	names_set = set(names)
 	breakdown = {
 		name: {
@@ -265,7 +336,13 @@ def get_sales_breakdown(from_date, to_date, names):
 	start, end = period_bounds(from_date, to_date)
 	invoices = frappe.get_all(
 		"Sales Invoice",
-		filters={"docstatus": 1, "posting_date": ["between", [str(getdate(from_date)), str(getdate(to_date))]]},
+		filters=_apply_company_filter(
+			{
+				"docstatus": 1,
+				"posting_date": ["between", [str(getdate(from_date)), str(getdate(to_date))]],
+			},
+			companies,
+		),
 		fields=[
 			"name",
 			"customer",
@@ -277,7 +354,13 @@ def get_sales_breakdown(from_date, to_date, names):
 	)
 	orders = frappe.get_all(
 		"Sales Order",
-		filters={"docstatus": 1, "transaction_date": ["between", [str(getdate(from_date)), str(getdate(to_date))]]},
+		filters=_apply_company_filter(
+			{
+				"docstatus": 1,
+				"transaction_date": ["between", [str(getdate(from_date)), str(getdate(to_date))]],
+			},
+			companies,
+		),
 		fields=[
 			"name",
 			"customer",
@@ -289,7 +372,9 @@ def get_sales_breakdown(from_date, to_date, names):
 	)
 	outstanding_invoices = frappe.get_all(
 		"Sales Invoice",
-		filters={"docstatus": 1, "outstanding_amount": [">", 0]},
+		filters=_apply_company_filter(
+			{"docstatus": 1, "outstanding_amount": [">", 0]}, companies
+		),
 		fields=["name", "customer", "outstanding_amount"],
 		limit=20000,
 	)
@@ -328,7 +413,7 @@ def get_sales_breakdown(from_date, to_date, names):
 	return breakdown
 
 
-def get_call_metrics(from_date, to_date, names):
+def get_call_metrics(from_date, to_date, names, companies=None):
 	names_set = set(names)
 	start, end = period_bounds(from_date, to_date)
 	result = {
@@ -345,7 +430,10 @@ def get_call_metrics(from_date, to_date, names):
 		return result
 	visits = frappe.get_all(
 		"Store Visit",
-		filters={"status": "Completed", "checkin_time": ["between", [start, end]]},
+		filters=_apply_company_filter(
+			{"status": "Completed", "checkin_time": ["between", [start, end]]},
+			companies,
+		),
 		fields=[
 			"name",
 			"customer",
@@ -363,14 +451,20 @@ def get_call_metrics(from_date, to_date, names):
 	if visit_names:
 		for row in frappe.get_all(
 			"Sales Order",
-			filters={"docstatus": 1, "custom_sfa_store_visit": ["in", visit_names]},
+			filters=_apply_company_filter(
+				{"docstatus": 1, "custom_sfa_store_visit": ["in", visit_names]},
+				companies,
+			),
 			fields=["custom_sfa_store_visit"],
 			limit=20000,
 		):
 			effective_names.add(row.custom_sfa_store_visit)
 		for row in frappe.get_all(
 			"Sales Invoice",
-			filters={"docstatus": 1, "custom_sfa_store_visit": ["in", visit_names]},
+			filters=_apply_company_filter(
+				{"docstatus": 1, "custom_sfa_store_visit": ["in", visit_names]},
+				companies,
+			),
 			fields=["custom_sfa_store_visit"],
 			limit=20000,
 		):
@@ -383,7 +477,9 @@ def get_call_metrics(from_date, to_date, names):
 
 	plans = frappe.get_all(
 		"Route Plan",
-		filters={"sales_person": ["in", list(names_set)]},
+		filters=_apply_company_filter(
+			{"sales_person": ["in", list(names_set)]}, companies
+		),
 		fields=["name", "sales_person", "status"],
 		limit=5000,
 	)
@@ -540,10 +636,12 @@ def latest_sync(user):
 	)
 
 
-def get_summary(from_date, to_date, sp_rows):
+def get_summary(from_date, to_date, sp_rows, companies=None):
+	if companies is not None:
+		sp_rows = _filter_sales_person_rows_by_company(sp_rows, companies)
 	names = [row.name for row in sp_rows]
-	sales = get_sales_breakdown(from_date, to_date, names)
-	calls = get_call_metrics(from_date, to_date, names)
+	sales = get_sales_breakdown(from_date, to_date, names, companies=companies)
+	calls = get_call_metrics(from_date, to_date, names, companies=companies)
 	retention = _retention_days()
 	start, end = period_bounds(from_date, to_date)
 	rows = []
@@ -561,7 +659,14 @@ def get_summary(from_date, to_date, sp_rows):
 		sync = latest_sync(info["user"])
 		completed_visits = frappe.db.count(
 			"Store Visit",
-			{"sales_person": sp, "status": "Completed", "checkin_time": ["between", [start, end]]},
+			_apply_company_filter(
+				{
+					"sales_person": sp,
+					"status": "Completed",
+					"checkin_time": ["between", [start, end]],
+				},
+				companies,
+			),
 		)
 		row = {
 			"sales_person": sp,
@@ -714,7 +819,10 @@ def get_routes(from_date, to_date, names, sales_person=None):
 		)
 	visits = frappe.get_all(
 		"Store Visit",
-		filters={"sales_person": ["in", list(names_set)], "checkin_time": ["between", [start_ts, end_ts]]},
+		filters={
+			"sales_person": ["in", list(names_set)],
+			"checkin_time": ["between", [start_ts, end_ts]],
+		},
 		fields=VISIT_ALERT_FIELDS,
 		order_by="checkin_time desc",
 		limit=20000,
@@ -812,8 +920,13 @@ def get_routes(from_date, to_date, names, sales_person=None):
 	return result
 
 
-def get_alerts(from_date, to_date, names, sales_person=None):
+def get_alerts(from_date, to_date, names, sales_person=None, companies=None):
 	names_set = {name for name in names if not sales_person or name == sales_person}
+	if companies is not None:
+		allowed_rows = _filter_sales_person_rows_by_company(
+			_enabled_leaf_sales_persons(list(names_set)), companies
+		)
+		names_set &= {row.name for row in allowed_rows}
 	alerts = []
 	counts = {
 		"outside_radius": 0,
@@ -827,7 +940,13 @@ def get_alerts(from_date, to_date, names, sales_person=None):
 	start_ts, end_ts = period_bounds(from_date, to_date)
 	visits = frappe.get_all(
 		"Store Visit",
-		filters={"sales_person": ["in", list(names_set)], "checkin_time": ["between", [start_ts, end_ts]]},
+		filters=_apply_company_filter(
+			{
+				"sales_person": ["in", list(names_set)],
+				"checkin_time": ["between", [start_ts, end_ts]],
+			},
+			companies,
+		),
 		fields=VISIT_ALERT_FIELDS,
 		order_by="checkin_time desc",
 		limit=10000,
@@ -890,13 +1009,16 @@ def get_alerts(from_date, to_date, names, sales_person=None):
 		if sp_row.employee:
 			employees.append(sp_row.employee)
 	if employees:
+		attendance_filters = {
+			"employee": ["in", employees],
+			"custom_sfa_is_mock_location": 1,
+			"time": ["between", [start_ts, end_ts]],
+		}
+		if companies is not None and frappe.get_meta("Employee Checkin").has_field("company"):
+			attendance_filters = _apply_company_filter(attendance_filters, companies)
 		attendance_alerts = frappe.get_all(
 			"Employee Checkin",
-			filters={
-				"employee": ["in", employees],
-				"custom_sfa_is_mock_location": 1,
-				"time": ["between", [start_ts, end_ts]],
-			},
+			filters=attendance_filters,
 			fields=["name", "employee", "log_type", "time", "custom_sfa_sales_person"],
 			order_by="time desc",
 			limit=1000,
@@ -939,11 +1061,14 @@ def get_alerts(from_date, to_date, names, sales_person=None):
 		last_visits = {}
 		for visit in frappe.get_all(
 			"Store Visit",
-			filters={
-				"status": "Completed",
-				"sales_person": ["in", list(names_set)],
-				"customer": ["in", [customer.name for customer in customers]],
-			},
+			filters=_apply_company_filter(
+				{
+					"status": "Completed",
+					"sales_person": ["in", list(names_set)],
+					"customer": ["in", [customer.name for customer in customers]],
+				},
+				companies,
+			),
 			fields=["customer", "sales_person", "checkin_time"],
 			order_by="checkin_time desc",
 			limit=20000,
@@ -1161,11 +1286,15 @@ def get_dashboard(ctx, period="today", from_date=None, to_date=None):
 def report_sales_performance(filters=None):
 	filters = filters or {}
 	require_roles(("Sales Manager", "System Manager"))
-	scope = resolve_scope_sales_persons(filters.get("sales_person"))
+	companies = resolve_report_company_filter(filters.get("company"))
+	names = resolve_report_sales_person_filter(filters.get("sales_person"))
+	sp_rows = _enabled_leaf_sales_persons(names)
 	resolved = resolve_period(
 		"month", from_date=filters.get("from_date"), to_date=filters.get("to_date")
 	)
-	summary = get_summary(resolved["from_date"], resolved["to_date"], scope["rows"])
+	summary = get_summary(
+		resolved["from_date"], resolved["to_date"], sp_rows, companies=companies
+	)
 	columns = [
 		{"label": _("Sales Person"), "fieldname": "sales_person", "fieldtype": "Link", "options": "Sales Person", "width": 180},
 		{"label": _("Nama"), "fieldname": "sales_person_name", "fieldtype": "Data", "width": 170},
@@ -1230,12 +1359,17 @@ def report_sales_performance(filters=None):
 def report_supervision_alerts(filters=None):
 	filters = filters or {}
 	require_roles(("Sales Manager", "System Manager"))
-	scope = resolve_scope_sales_persons(filters.get("sales_person"))
+	companies = resolve_report_company_filter(filters.get("company"))
+	names = resolve_report_sales_person_filter(filters.get("sales_person"))
 	resolved = resolve_period(
 		"month", from_date=filters.get("from_date"), to_date=filters.get("to_date")
 	)
 	result = get_alerts(
-		resolved["from_date"], resolved["to_date"], scope["names"], sales_person=filters.get("sales_person")
+		resolved["from_date"],
+		resolved["to_date"],
+		names,
+		sales_person=filters.get("sales_person"),
+		companies=companies,
 	)
 	columns = [
 		{"label": _("Tanggal"), "fieldname": "date", "fieldtype": "Date", "width": 100},

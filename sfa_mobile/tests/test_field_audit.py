@@ -441,6 +441,30 @@ class SFAFieldAuditTestCase(SFATestCase):
 		self.assertIn(outside["name"], visit_names)
 		self.assertTrue(any(item["label"] == "Total Review" for item in summary))
 
+	def test_visit_review_report_enforces_company_scope(self):
+		frappe.set_user(self.user_sales1)
+		visit = self._checkin(self.customer_a2, -5.20, 119.50)["data"]
+		today = str(getdate(nowdate()))
+		frappe.set_user("Administrator")
+		other_company = frappe.get_all(
+			"Company",
+			filters={"name": ["!=", self.company]},
+			pluck="name",
+			limit=1,
+		)[0]
+		manager = self._make_user("visitreportco", ["Sales Manager"])
+		self._add_user_permission(manager, "Sales Person", self.sp_manager_a)
+		self._add_user_permission(manager, "Company", other_company)
+		frappe.set_user(manager)
+		with self.assertRaises(frappe.PermissionError):
+			execute_visit_review(
+				{"from_date": today, "to_date": today, "company": self.company}
+			)
+		_columns, data, _message, _chart, _summary = execute_visit_review(
+			{"from_date": today, "to_date": today}
+		)
+		self.assertEqual(data, [])
+
 	def test_offline_visit_device_duration_and_duration_mismatch_review(self):
 		self._patch_settings(visit_duration_mismatch_minutes=5)
 		frappe.set_user(self.user_sales1)

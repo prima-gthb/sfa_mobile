@@ -15,6 +15,12 @@ frappe.query_reports["SFA Supervision Alerts"] = {
 			reqd: 1,
 		},
 		{
+			fieldname: "company",
+			label: __("Company"),
+			fieldtype: "Link",
+			options: "Company",
+		},
+		{
 			fieldname: "sales_person",
 			label: __("Sales Person"),
 			fieldtype: "Link",

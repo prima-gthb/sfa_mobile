@@ -4,6 +4,10 @@ from frappe.utils import flt
 
 from sfa_mobile.utils.context import require_roles
 from sfa_mobile.utils.payment_limits import build_daily_summary
+from sfa_mobile.utils.supervision import (
+	resolve_report_company_filter,
+	resolve_report_sales_person_filter,
+)
 from sfa_mobile.utils.sales_cash import (
 	cash_deposit_entries,
 	cash_received_entries,
@@ -14,8 +18,8 @@ from sfa_mobile.utils.sales_cash import (
 def execute(filters=None):
 	filters = filters or {}
 	require_roles(("Accounts User", "Sales Manager", "System Manager"))
-	company = filters.get("company") or None
-	sales_person = filters.get("sales_person") or None
+	company = resolve_report_company_filter(filters.get("company"))
+	sales_person = resolve_report_sales_person_filter(filters.get("sales_person"))
 	start, end, dates = date_range(filters.get("from_date"), filters.get("to_date"))
 	columns = [
 		{"label": _("Tanggal"), "fieldname": "date", "fieldtype": "Date", "width": 100},

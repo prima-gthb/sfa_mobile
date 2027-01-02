@@ -20,5 +20,11 @@ frappe.query_reports["SFA Daily Deposit"] = {
 			fieldtype: "Link",
 			options: "Company",
 		},
+		{
+			fieldname: "sales_person",
+			label: __("Sales Person"),
+			fieldtype: "Link",
+			options: "Sales Person",
+		},
 	],
 };

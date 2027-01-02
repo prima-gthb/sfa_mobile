@@ -126,6 +126,15 @@ def ensure_sales_cash_account(company, sales_person):
 	return doc.name
 
 
+def _apply_filter_value(filters, fieldname, value):
+	if value in (None, ""):
+		return
+	if isinstance(value, (list, tuple, set)):
+		filters[fieldname] = ["in", list(value)]
+	else:
+		filters[fieldname] = value
+
+
 def sales_cash_accounts(company=None, sales_person=None):
 	if not sales_person_field_available():
 		return []
@@ -134,10 +143,8 @@ def sales_cash_accounts(company=None, sales_person=None):
 		"is_group": 0,
 		"disabled": 0,
 	}
-	if company:
-		filters["company"] = company
-	if sales_person:
-		filters[SALES_PERSON_FIELD] = sales_person
+	_apply_filter_value(filters, "company", company)
+	_apply_filter_value(filters, SALES_PERSON_FIELD, sales_person)
 	rows = frappe.get_all(
 		"Account",
 		filters=filters,
@@ -174,8 +181,7 @@ def cash_received_entries(company=None, from_date=None, to_date=None, sales_pers
 		"paid_to": ["in", list(by_account)],
 		"posting_date": ["<=", getdate(to_date or nowdate())],
 	}
-	if company:
-		filters["company"] = company
+	_apply_filter_value(filters, "company", company)
 	rows = frappe.get_all(
 		"Payment Entry",
 		filters=filters,
@@ -223,8 +229,7 @@ def cash_deposit_entries(company=None, to_date=None, sales_person=None):
 		"paid_from": ["in", list(by_account)],
 		"posting_date": ["<=", getdate(to_date or nowdate())],
 	}
-	if company:
-		filters["company"] = company
+	_apply_filter_value(filters, "company", company)
 	rows = frappe.get_all(
 		"Payment Entry",
 		filters=filters,

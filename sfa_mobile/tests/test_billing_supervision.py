@@ -673,8 +673,15 @@ class SFAStage4TestCase(SFATestCase):
 		return round(total, 2)
 
 	def _month_sales1_totals(self):
+		month_start = getdate(self.today).replace(day=1)
 		return round(
-			sum(row["grand_total"] for row in self.invoices if row["sales_person"] == self.sp_sales1), 2
+			sum(
+				row["grand_total"]
+				for row in self.invoices
+				if row["sales_person"] == self.sp_sales1
+				and getdate(row["posting_date"]).replace(day=1) == month_start
+			),
+			2,
 		)
 
 	def test_outlet_history_orders_and_invoices(self):
@@ -1079,6 +1086,38 @@ class SFAStage4TestCase(SFATestCase):
 		frappe.set_user(self.user_sales1)
 		self.assertRaises(frappe.PermissionError, supervision_api.location)
 		self.assertRaises(frappe.PermissionError, supervision_api.team)
+
+	def test_supervision_reports_enforce_company_scope(self):
+		from sfa_mobile.sfa_mobile.report.sfa_sales_performance.sfa_sales_performance import (
+			execute as execute_sales,
+		)
+		from sfa_mobile.sfa_mobile.report.sfa_supervision_alerts.sfa_supervision_alerts import (
+			execute as execute_alerts,
+		)
+
+		frappe.set_user("Administrator")
+		other_company = frappe.get_all(
+			"Company",
+			filters={"name": ["!=", self.company]},
+			pluck="name",
+			limit=1,
+		)[0]
+		manager = self._make_user("suprptco", ["Sales Manager"])
+		self._add_user_permission(manager, "Sales Person", self.sp_manager_a)
+		self._add_user_permission(manager, "Company", other_company)
+		frappe.set_user(manager)
+		with self.assertRaises(frappe.PermissionError):
+			execute_sales(
+				{"from_date": str(self.today), "to_date": str(self.today), "company": self.company}
+			)
+		_columns, data, _message, _chart, _summary = execute_sales(
+			{"from_date": str(self.today), "to_date": str(self.today)}
+		)
+		self.assertEqual(data, [])
+		_columns, alerts, _message, _chart, _summary = execute_alerts(
+			{"from_date": str(self.today), "to_date": str(self.today)}
+		)
+		self.assertEqual(alerts, [])
 
 	def test_supervision_dashboard_personal(self):
 		frappe.set_user(self.user_sales1)

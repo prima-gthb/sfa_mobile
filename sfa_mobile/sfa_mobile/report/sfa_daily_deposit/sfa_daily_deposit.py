@@ -3,6 +3,10 @@ from frappe import _
 from frappe.utils import flt, getdate, nowdate
 
 from sfa_mobile.utils.context import require_roles
+from sfa_mobile.utils.supervision import (
+	resolve_report_company_filter,
+	resolve_report_sales_person_filter,
+)
 
 
 def execute(filters=None):
@@ -10,12 +14,16 @@ def execute(filters=None):
 	require_roles(("Accounts User", "Sales Manager", "System Manager"))
 	from_date = getdate(filters.get("from_date") or nowdate())
 	to_date = getdate(filters.get("to_date") or nowdate())
+	companies = resolve_report_company_filter(filters.get("company"))
+	sales_persons = resolve_report_sales_person_filter(filters.get("sales_person"))
 	query_filters = {
 		"status": ["in", ["Closed", "Reconciled"]],
 		"session_date": ["between", [from_date, to_date]],
 	}
-	if filters.get("company"):
-		query_filters["company"] = filters.get("company")
+	if companies is not None:
+		query_filters["company"] = ["in", companies]
+	if sales_persons is not None:
+		query_filters["sales_person"] = ["in", sales_persons]
 	sessions = frappe.get_all(
 		"Canvass Session",
 		filters=query_filters,

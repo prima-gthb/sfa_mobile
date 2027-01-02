@@ -157,11 +157,15 @@ class SFAStage4GuardTestCase(SFATestCase):
 			lng=119.4350,
 		)
 		offboard_customer_doc = frappe.get_doc("Customer", cls.offboard_customer)
-		offboard_customer_doc.append(
-			"sales_team",
-			{"sales_person": cls.sp_offboard, "allocated_percentage": 100},
-		)
-		offboard_customer_doc.save()
+		if not any(
+			row.sales_person == cls.sp_offboard
+			for row in (offboard_customer_doc.get("sales_team") or [])
+		):
+			offboard_customer_doc.append(
+				"sales_team",
+				{"sales_person": cls.sp_offboard, "allocated_percentage": 100},
+			)
+			offboard_customer_doc.save()
 		cls.offboard_invoice = cls._make_invoice_doc(
 			cls.offboard_customer,
 			qty=2,
@@ -704,6 +708,41 @@ class SFAStage4GuardTestCase(SFATestCase):
 		frappe.set_user(self.user_sales1)
 		with self.assertRaises(frappe.PermissionError):
 			execute_daily_deposit({"from_date": self.today, "to_date": self.today})
+
+	def test_report_scope_blocks_cross_team_and_company_leaks(self):
+		today = str(self.today)
+		frappe.set_user("Administrator")
+		manager_b = self._make_user("reportmgrb", ["Sales Manager"])
+		self._add_user_permission(manager_b, "Sales Person", self.sp_manager_b)
+		frappe.set_user(manager_b)
+		_columns, data, _message, _chart, _summary = execute_daily_deposit(
+			{"from_date": today, "to_date": today}
+		)
+		self.assertNotIn(self.canvass_session, {row[1] for row in data})
+		with self.assertRaises(frappe.PermissionError):
+			execute_receivable_confirmation(
+				{"sales_person": self.sp_offboard, "company": self.company}
+			)
+
+		frappe.set_user("Administrator")
+		other_company = frappe.get_all(
+			"Company",
+			filters={"name": ["!=", self.company]},
+			pluck="name",
+			limit=1,
+		)[0]
+		user = self._make_user("reportco", ["Sales Manager"])
+		self._add_user_permission(user, "Sales Person", self.sp_manager_a)
+		self._add_user_permission(user, "Company", other_company)
+		frappe.set_user(user)
+		with self.assertRaises(frappe.PermissionError):
+			execute_daily_deposit(
+				{"from_date": today, "to_date": today, "company": self.company}
+			)
+		_columns, data, _message, _chart, _summary = execute_daily_deposit(
+			{"from_date": today, "to_date": today}
+		)
+		self.assertNotIn(self.canvass_session, {row[1] for row in data})
 
 	def test_blind_count_stock_reconciliation_workflow(self):
 		frappe.set_user(self.user_stock)

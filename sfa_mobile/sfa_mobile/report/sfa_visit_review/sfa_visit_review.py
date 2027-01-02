@@ -3,13 +3,19 @@ from frappe import _
 from frappe.utils import cint
 
 from sfa_mobile.utils.context import require_roles
-from sfa_mobile.utils.supervision import period_bounds, resolve_period, resolve_scope_sales_persons
+from sfa_mobile.utils.supervision import (
+	period_bounds,
+	resolve_period,
+	resolve_report_company_filter,
+	resolve_scope_sales_persons,
+)
 
 
 def execute(filters=None):
 	filters = filters or {}
 	require_roles(("Sales Manager", "System Manager"))
 	scope = resolve_scope_sales_persons(filters.get("sales_person"))
+	companies = resolve_report_company_filter(filters.get("company"))
 	resolved = resolve_period(
 		"month", from_date=filters.get("from_date"), to_date=filters.get("to_date")
 	)
@@ -17,13 +23,16 @@ def execute(filters=None):
 	if not names:
 		return _empty_result()
 	start_ts, end_ts = period_bounds(resolved["from_date"], resolved["to_date"])
+	query_filters = {
+		"sales_person": ["in", names],
+		"review_required": 1,
+		"checkin_time": ["between", [start_ts, end_ts]],
+	}
+	if companies is not None:
+		query_filters["company"] = ["in", companies]
 	rows = frappe.get_all(
 		"Store Visit",
-		filters={
-			"sales_person": ["in", names],
-			"review_required": 1,
-			"checkin_time": ["between", [start_ts, end_ts]],
-		},
+		filters=query_filters,
 		fields=[
 			"name",
 			"sales_person",
