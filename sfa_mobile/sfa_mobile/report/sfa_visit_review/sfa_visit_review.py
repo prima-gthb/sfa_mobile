@@ -41,6 +41,8 @@ def execute(filters=None):
 			"checkin_late_sync",
 			"checkout_time_skew_seconds",
 			"checkout_late_sync",
+			"duration_minutes",
+			"device_duration_minutes",
 			"review_reasons",
 		],
 		order_by="checkin_time desc",
@@ -56,10 +58,19 @@ def execute(filters=None):
 		{"label": _("Jarak Check-in (m)"), "fieldname": "checkin_distance_m", "fieldtype": "Float", "width": 130},
 		{"label": _("Jarak Check-out (m)"), "fieldname": "checkout_distance_m", "fieldtype": "Float", "width": 130},
 		{"label": _("Selisih Waktu (s)"), "fieldname": "time_skew", "fieldtype": "Int", "width": 130},
+		{"label": _("Durasi Server (menit)"), "fieldname": "duration_minutes", "fieldtype": "Int", "width": 140},
+		{"label": _("Durasi Perangkat (menit)"), "fieldname": "device_duration_minutes", "fieldtype": "Int", "width": 150},
 		{"label": _("Alasan Review"), "fieldname": "review_reasons", "fieldtype": "Data", "width": 320},
 	]
 	data = []
-	counts = {"outside_radius": 0, "no_coordinates": 0, "mock_location": 0, "time_skew": 0, "late_sync": 0}
+	counts = {
+		"outside_radius": 0,
+		"no_coordinates": 0,
+		"mock_location": 0,
+		"time_skew": 0,
+		"late_sync": 0,
+		"duration_mismatch": 0,
+	}
 	for row in rows:
 		reasons = [part.strip() for part in (row.review_reasons or "").split(",") if part.strip()]
 		if "outside_radius" in reasons:
@@ -72,6 +83,8 @@ def execute(filters=None):
 			counts["time_skew"] += 1
 		if any(reason.endswith("late_sync") for reason in reasons):
 			counts["late_sync"] += 1
+		if "duration_mismatch" in reasons:
+			counts["duration_mismatch"] += 1
 		time_skew = row.checkin_time_skew_seconds
 		if time_skew is None or (
 			row.checkout_time_skew_seconds is not None
@@ -89,6 +102,8 @@ def execute(filters=None):
 				row.checkin_distance_m,
 				row.checkout_distance_m,
 				time_skew,
+				row.duration_minutes,
+				row.device_duration_minutes,
 				row.review_reasons,
 			]
 		)
@@ -99,6 +114,7 @@ def execute(filters=None):
 		{"label": _("Mock Location"), "value": counts["mock_location"], "datatype": "Int"},
 		{"label": _("Selisih Waktu"), "value": counts["time_skew"], "datatype": "Int"},
 		{"label": _("Sinkron Terlambat"), "value": counts["late_sync"], "datatype": "Int"},
+		{"label": _("Selisih Durasi"), "value": counts["duration_mismatch"], "datatype": "Int"},
 	]
 	return columns, data, None, None, report_summary
 

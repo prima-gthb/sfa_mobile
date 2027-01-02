@@ -39,6 +39,7 @@
   "column_break_field_guard",
   "device_time_skew_minutes",
   "late_sync_minutes",
+  "visit_duration_mismatch_minutes",
   "section_location",
   "location_tracking_enabled",
   "location_update_interval_seconds",
@@ -247,6 +248,13 @@
    "label": "Late Sync Threshold (minutes)",
    "default": "30",
    "description": "Keterlambatan sinkron (waktu server - waktu perangkat) di atas nilai ini ditandai."
+  },
+  {
+   "fieldname": "visit_duration_mismatch_minutes",
+   "fieldtype": "Int",
+   "label": "Visit Duration Mismatch Threshold (minutes)",
+   "default": "15",
+   "description": "Selisih durasi kunjungan menurut server dan perangkat di atas nilai ini ditandai untuk review."
   },
   {
    "fieldname": "section_location",

@@ -5,6 +5,8 @@ from frappe.utils import cint, flt, get_datetime, now_datetime
 
 from sfa_mobile.utils.context import get_user_context
 from sfa_mobile.utils.field_guard import (
+	device_duration_minutes,
+	duration_mismatch,
 	get_settings,
 	normalize_file_url,
 	summarize_review_reasons,
@@ -99,6 +101,7 @@ class StoreVisit(Document):
 		self.checkout_photo = None
 		self.checkout_is_mock = 0
 		self.duration_minutes = None
+		self.device_duration_minutes = None
 		self.has_order = 0
 		self.no_order_reason = None
 		self.no_order_notes = None
@@ -204,10 +207,13 @@ class StoreVisit(Document):
 		self.checkout_time_skew_flagged = flags["time_skew_flagged"]
 		self.checkout_late_sync = flags["late_sync"]
 		self._compute_checkout_geo()
-		self._update_review_flags(settings)
 		start = get_datetime(self.checkin_time)
 		end = get_datetime(self.checkout_time)
 		self.duration_minutes = max(0, int((end - start).total_seconds() // 60))
+		self.device_duration_minutes = device_duration_minutes(
+			self.checkin_device_time, self.checkout_device_time
+		)
+		self._update_review_flags(settings)
 		self._validate_outcome(settings)
 
 	def _validate_force_close(self, settings):
@@ -241,6 +247,7 @@ class StoreVisit(Document):
 		self.checkout_is_mock = 0
 		start = get_datetime(self.checkin_time) if self.checkin_time else server_time
 		self.duration_minutes = max(0, int((server_time - start).total_seconds() // 60))
+		self.device_duration_minutes = None
 		self._update_review_flags(settings)
 
 	def _update_review_flags(self, settings):
@@ -257,6 +264,8 @@ class StoreVisit(Document):
 			settings.max_checkin_distance_meters
 		):
 			reasons.append("checkout_outside_radius")
+		if duration_mismatch(self.duration_minutes, self.device_duration_minutes, settings):
+			reasons.append("duration_mismatch")
 		gps_status = (self.gps_status or "").strip()
 		if gps_status and gps_status.lower() not in ("on", "ok"):
 			reasons.append("gps_off")

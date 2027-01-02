@@ -4,7 +4,7 @@ from urllib.parse import urlparse
 
 import frappe
 from frappe import _
-from frappe.utils import cint, flt
+from frappe.utils import cint, flt, get_datetime
 
 from sfa_mobile.utils.geo import haversine_meters
 
@@ -19,6 +19,7 @@ CUSTOMER_PHOTO_FIELDS = ("image", "custom_sfa_photo_inside")
 
 DEFAULT_TIME_SKEW_MINUTES = 10
 DEFAULT_LATE_SYNC_MINUTES = 30
+DEFAULT_DURATION_MISMATCH_MINUTES = 15
 DEFAULT_DUPLICATE_RADIUS_METERS = 50
 DEFAULT_NAME_SIMILARITY_PERCENT = 85
 
@@ -80,6 +81,27 @@ def time_flags(device_time, server_time, settings=None):
 		"late_sync": 1 if skew_seconds > int(late_minutes * 60) else 0,
 		"device_time_missing": 0,
 	}
+
+
+def device_duration_minutes(checkin_device_time, checkout_device_time):
+	if not checkin_device_time or not checkout_device_time:
+		return None
+	start = get_datetime(checkin_device_time)
+	end = get_datetime(checkout_device_time)
+	if not start or not end:
+		return None
+	return max(0, int((end - start).total_seconds() // 60))
+
+
+def duration_mismatch(server_minutes, device_minutes, settings=None):
+	if server_minutes is None or device_minutes is None:
+		return False
+	settings = settings or get_settings()
+	limit = int(
+		flt(settings.get("visit_duration_mismatch_minutes"))
+		or DEFAULT_DURATION_MISMATCH_MINUTES
+	)
+	return abs(int(server_minutes) - int(device_minutes)) > limit
 
 
 def summarize_review_reasons(reasons):

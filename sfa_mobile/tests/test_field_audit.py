@@ -2,9 +2,10 @@ import uuid
 from datetime import timedelta
 
 import frappe
-from frappe.utils import getdate, now_datetime, nowdate
+from frappe.utils import get_datetime, getdate, now_datetime, nowdate
 
 from sfa_mobile.api.v1 import outlet as outlet_api
+from sfa_mobile.api.v1 import supervision as supervision_api
 from sfa_mobile.api.v1 import visit as visit_api
 from sfa_mobile.sfa_mobile.report.sfa_visit_review.sfa_visit_review import (
 	execute as execute_visit_review,
@@ -439,3 +440,117 @@ class SFAFieldAuditTestCase(SFATestCase):
 		visit_names = {row[1] for row in data}
 		self.assertIn(outside["name"], visit_names)
 		self.assertTrue(any(item["label"] == "Total Review" for item in summary))
+
+	def test_offline_visit_device_duration_and_duration_mismatch_review(self):
+		self._patch_settings(visit_duration_mismatch_minutes=5)
+		frappe.set_user(self.user_sales1)
+		device_start = now_datetime() - timedelta(hours=3)
+		visit = self._checkin(
+			self.customer_a1,
+			-5.14005,
+			119.43005,
+			checkin_device_time=device_start,
+		)["data"]
+		server_checkin = get_datetime(visit["checkin_time"])
+		self.assertLess(abs((server_checkin - now_datetime()).total_seconds()), 120)
+		self.assertNotEqual(server_checkin, get_datetime(device_start))
+
+		device_end = device_start + timedelta(minutes=25)
+		completed = self._checkout(
+			visit["name"],
+			-5.14005,
+			119.43005,
+			checkout_device_time=device_end,
+		)["data"]
+		server_checkout = get_datetime(completed["checkout_time"])
+		self.assertLess(abs((server_checkout - now_datetime()).total_seconds()), 120)
+		self.assertEqual(completed["device_duration_minutes"], 25)
+		self.assertEqual(completed["duration_minutes"], 0)
+		self.assertEqual(completed["checkin_late_sync"], 1)
+		self.assertEqual(completed["checkout_late_sync"], 1)
+		self.assertTrue(completed["review_required"])
+		for reason in ("checkin_late_sync", "checkout_late_sync", "duration_mismatch"):
+			self.assertIn(reason, completed["review_reasons"])
+
+		detail = visit_api.detail(visit["name"])["data"]
+		self.assertEqual(detail["device_duration_minutes"], 25)
+		self.assertEqual(detail["duration_minutes"], 0)
+
+		frappe.set_user(self.user_manager_a)
+		supervision_visits = supervision_api.visits()["data"]["visits"]
+		row = next(item for item in supervision_visits if item["name"] == visit["name"])
+		self.assertEqual(row["device_duration_minutes"], 25)
+
+	def test_visit_without_duration_mismatch_is_not_flagged(self):
+		self._patch_settings(visit_duration_mismatch_minutes=15)
+		frappe.set_user(self.user_sales1)
+		device_start = now_datetime() - timedelta(minutes=4)
+		visit = self._checkin(
+			self.customer_a1,
+			-5.14005,
+			119.43005,
+			checkin_device_time=device_start,
+		)["data"]
+		completed = self._checkout(
+			visit["name"],
+			-5.14005,
+			119.43005,
+			checkout_device_time=device_start + timedelta(minutes=3),
+		)["data"]
+		self.assertEqual(completed["device_duration_minutes"], 3)
+		self.assertNotIn("duration_mismatch", completed["review_reasons"])
+		self.assertNotEqual(completed["review_required"], 1)
+
+	def test_force_close_resets_device_duration(self):
+		frappe.set_user(self.user_sales1)
+		visit = self._checkin(
+			self.customer_a1,
+			-5.14005,
+			119.43005,
+			checkin_device_time=now_datetime() - timedelta(hours=3),
+		)["data"]
+		frappe.set_user(self.user_manager_a)
+		closed = visit_api.force_close(
+			name=visit["name"], reason="Lupa check-out"
+		)["data"]
+		self.assertEqual(closed["status"], "Completed")
+		self.assertIn(closed["device_duration_minutes"], (None, 0))
+		self.assertNotIn("duration_mismatch", closed["review_reasons"])
+		reloaded = visit_api.detail(visit["name"])["data"]
+		self.assertIn(reloaded["device_duration_minutes"], (None, 0))
+		self.assertNotIn("duration_mismatch", reloaded["review_reasons"])
+
+	def test_visit_review_report_shows_server_and_device_duration(self):
+		self._patch_settings(visit_duration_mismatch_minutes=5)
+		frappe.set_user(self.user_sales1)
+		device_start = now_datetime() - timedelta(hours=2)
+		visit = self._checkin(
+			self.customer_a1,
+			-5.14005,
+			119.43005,
+			checkin_device_time=device_start,
+		)["data"]
+		completed = self._checkout(
+			visit["name"],
+			-5.14005,
+			119.43005,
+			checkout_device_time=device_start + timedelta(minutes=30),
+		)["data"]
+		today = str(getdate(nowdate()))
+		frappe.set_user(self.user_manager_a)
+		columns, data, _message, _chart, summary = execute_visit_review(
+			{"from_date": today, "to_date": today}
+		)
+		field_index = {col["fieldname"]: index for index, col in enumerate(columns)}
+		self.assertIn("duration_minutes", field_index)
+		self.assertIn("device_duration_minutes", field_index)
+		row = next(
+			item
+			for item in data
+			if item[field_index["visit"]] == visit["name"]
+		)
+		self.assertEqual(row[field_index["device_duration_minutes"]], 30)
+		self.assertEqual(
+			row[field_index["duration_minutes"]], completed["duration_minutes"]
+		)
+		self.assertTrue(any(item["label"] == "Selisih Durasi" for item in summary))

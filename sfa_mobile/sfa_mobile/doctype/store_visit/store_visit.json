@@ -53,6 +53,7 @@
   "checkout_photo",
   "checkout_is_mock",
   "duration_minutes",
+  "device_duration_minutes",
   "section_supervisor_close",
   "force_closed",
   "force_close_reason",
@@ -350,6 +351,12 @@
    "fieldname": "duration_minutes",
    "fieldtype": "Int",
    "label": "Duration (minutes)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "device_duration_minutes",
+   "fieldtype": "Int",
+   "label": "Device Duration (minutes)",
    "read_only": 1
   },
   {
